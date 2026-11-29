@@ -10,7 +10,6 @@ public sealed class Dt295HeldRegistersTests
     private const string Channel27 = """
         RT 0B 01
         RT 12 01
-        wait 20
         T 03 00
         T 1D AA
         T 1E AA
@@ -29,13 +28,11 @@ public sealed class Dt295HeldRegistersTests
         RTM 6E 80
         RTM 14 00
         RT 12 01
-        wait 20
         RT 6E 00
         TM 0E 71
         T 0F 10
         T 01 40
         T 23 4C
-        wait 100
         T 1D 02
         T 1E 2A
         T 1F 8A
@@ -49,7 +46,6 @@ public sealed class Dt295HeldRegistersTests
         RTR 10
         RT 0B 01
         RT 12 01
-        wait 20
         T 03 00
         T 1D AA
         T 1E AA
@@ -63,11 +59,9 @@ public sealed class Dt295HeldRegistersTests
         RT 12 00
         RT 6E 80
         RT 12 01
-        wait 20
         RT 6E 00
         T 01 40
         T 23 4C
-        wait 100
         T 1D 02
         T 1E 2A
         T 1F 8A
