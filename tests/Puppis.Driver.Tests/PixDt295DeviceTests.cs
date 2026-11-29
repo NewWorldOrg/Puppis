@@ -87,7 +87,7 @@ public sealed class Dt295TunerDeviceTests
         };
 
     [Fact]
-    public void TheStreamIsReadiedWhileTheTunerSettlesAndLocksSoOnlyTheIntakeFollowsTheLock()
+    public void TheStreamIsReadiedBeforeTheLastWritesAndWhileTheTunerLocksSoOnlyTheIntakeFollowsTheLock()
     {
         FakeDt295 fake = FakeDt295.Locking();
         NoteTheStreamBeingReadied(fake);
@@ -95,13 +95,12 @@ public sealed class Dt295TunerDeviceTests
         (Dt295TunerDevice device, _, _) = Opened(fake);
 
         IReadOnlyList<string> written = PixDt295Support.Written(fake);
-        int settling = written.ToList().LastIndexOf("20 w[234C]");
+        int lastWrites = written.ToList().LastIndexOf("20 w[234C]");
         Assert.Equal(
             [
                 "20 w[234C]",
                 "capture set-up begins",
                 "capture set-up ends",
-                "wait 100",
                 "20 w[1D02]",
                 "20 w[1E2A]",
                 "20 w[1F8A]",
@@ -112,7 +111,7 @@ public sealed class Dt295TunerDeviceTests
                 "20 w[B0]",
                 "intake",
             ],
-            written.Skip(settling).Take(13)
+            written.Skip(lastWrites).Take(12)
         );
         device.Dispose();
     }

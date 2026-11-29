@@ -87,7 +87,7 @@ public sealed partial class Dt295OpeningStagesTests
                 StageNames(line)
             );
             Assert.Matches(@"demodulator reset 25\.0 ms/\d+ requests/25\.0 ms in 2 sleeps", line);
-            Assert.Matches(@"tune registers 140\.0 ms/\d+ requests/140\.0 ms in 3 sleeps", line);
+            Assert.Matches(@"tune registers 0\.0 ms/\d+ requests/0\.0 ms in 0 sleeps", line);
             Assert.Matches(@"lock 10\.0 ms/\d+ requests/10\.0 ms in 1 sleeps/1 looks", line);
             Assert.Matches(@"error-free packets 0\.0 ms/0 requests/0\.0 ms in 0 sleeps/0 looks", line);
             Assert.Matches($@"copying start {Counted}\)\.$", line);
@@ -111,6 +111,7 @@ public sealed partial class Dt295OpeningStagesTests
             Assert.Equal(
                 [
                     "kept bridge check",
+                    "held registers read back",
                     "tune registers",
                     "capture set-up",
                     "endpoint set-up",

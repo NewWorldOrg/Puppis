@@ -11,7 +11,6 @@ public sealed class Dt295TerrestrialTests
     private const string Channel27 = """
         RT 0B 01
         RT 12 01
-        wait 20
         T 03 00
         T 1D AA
         T 1E AA
@@ -30,13 +29,11 @@ public sealed class Dt295TerrestrialTests
         RTM 6E 80
         RTM 14 00
         RT 12 01
-        wait 20
-        RTM 6E 00
+        RT 6E 00
         TM 0E 71
         T 0F 10
         T 01 40
         T 23 4C
-        wait 100
         T 1D 02
         T 1E 2A
         T 1F 8A
@@ -83,7 +80,7 @@ public sealed class Dt295TerrestrialTests
         bool locked = frontend.TuneTerrestrial(BroadcastStandards.TerrestrialCentreHz(60));
 
         Assert.False(locked);
-        Assert.Equal(TimeSpan.FromMilliseconds(140) + TimeSpan.FromSeconds(3), clock.GetUtcNow() - started);
+        Assert.Equal(TimeSpan.FromSeconds(3), clock.GetUtcNow() - started);
         Assert.Equal(300, device.Transfers.Count(transfer => transfer.Written is [0x80]));
     }
 
@@ -91,13 +88,13 @@ public sealed class Dt295TerrestrialTests
         device.Log.Where(line => line.StartsWith("wait", StringComparison.Ordinal));
 
     [Fact]
-    public void WhatIsDoneMeanwhileRunsInsideTheSettlingWaitAndThenBeforeTheFirstLookAtTheLock()
+    public void WhatIsDoneMeanwhileRunsBeforeTheLastWritesAndThenBeforeTheFirstLookAtTheLock()
     {
         (Dt295Frontend frontend, FakeDt295 device, _) = Frontend();
-        var waits = new TuneWaits(() => device.Log.Add("while settling"), () => device.Log.Add("before the first look"));
+        var waits = new TuneWaits(() => device.Log.Add("before the last writes"), () => device.Log.Add("before the first look"));
         List<string> expected = [.. PixDt295Support.Expected(Channel27)];
         expected.Insert(expected.LastIndexOf("wait 10"), "before the first look");
-        expected.Insert(expected.IndexOf("wait 100"), "while settling");
+        expected.Insert(expected.IndexOf("20 w[1D02]"), "before the last writes");
 
         bool locked = frontend.TuneTerrestrial(BroadcastStandards.TerrestrialCentreHz(27), null, waits);
 
@@ -106,7 +103,7 @@ public sealed class Dt295TerrestrialTests
     }
 
     [Fact]
-    public void TheTimeSpentMeanwhileComesOutOfTheWaitItWasSpentIn()
+    public void TheTimeSpentBeforeTheFirstLookComesOutOfTheWaitForIt()
     {
         (Dt295Frontend frontend, FakeDt295 device, SteppedClock clock) = Frontend();
         var waits = new TuneWaits(
@@ -117,8 +114,8 @@ public sealed class Dt295TerrestrialTests
 
         frontend.TuneTerrestrial(BroadcastStandards.TerrestrialCentreHz(27), null, waits);
 
-        Assert.Equal(["wait 20", "wait 20", "wait 70", "wait 6"], Waits(device));
-        Assert.Equal(TimeSpan.FromMilliseconds(150), clock.GetUtcNow() - started);
+        Assert.Equal(["wait 6"], Waits(device));
+        Assert.Equal(TimeSpan.FromMilliseconds(40), clock.GetUtcNow() - started);
     }
 
     [Fact]
@@ -133,7 +130,7 @@ public sealed class Dt295TerrestrialTests
         bool locked = frontend.TuneTerrestrial(BroadcastStandards.TerrestrialCentreHz(27), null, waits);
 
         Assert.True(locked);
-        Assert.Equal(["wait 20", "wait 20"], Waits(device));
+        Assert.Empty(Waits(device));
         Assert.Equal(1, device.Transfers.Count(transfer => transfer.Written is [0x80]));
     }
 
@@ -148,7 +145,7 @@ public sealed class Dt295TerrestrialTests
         bool locked = frontend.TuneTerrestrial(BroadcastStandards.TerrestrialCentreHz(60), null, waits);
 
         Assert.False(locked);
-        Assert.Equal(TimeSpan.FromMilliseconds(140) + TimeSpan.FromSeconds(3), clock.GetUtcNow() - started);
+        Assert.Equal(TimeSpan.FromSeconds(3), clock.GetUtcNow() - started);
         Assert.Equal(251, device.Transfers.Count(transfer => transfer.Written is [0x80]));
     }
 
