@@ -31,7 +31,7 @@ public sealed class Dt295TerrestrialTests
         RTM 14 00
         RT 12 01
         wait 20
-        RTM 6E 00
+        RT 6E 00
         TM 0E 71
         T 0F 10
         T 01 40

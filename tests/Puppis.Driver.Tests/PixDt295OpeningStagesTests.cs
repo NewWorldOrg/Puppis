@@ -111,6 +111,7 @@ public sealed partial class Dt295OpeningStagesTests
             Assert.Equal(
                 [
                     "kept bridge check",
+                    "held registers read back",
                     "tune registers",
                     "capture set-up",
                     "endpoint set-up",

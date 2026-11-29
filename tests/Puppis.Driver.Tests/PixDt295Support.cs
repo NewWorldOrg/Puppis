@@ -84,6 +84,7 @@ internal static class PixDt295Support
             "RT" => [$"20 w[FEC0{rest}]"],
             "RS" => [$"22 w[FEC0{rest}]"],
             "RTM" => [$"20 w[FEC0FB{parts[1]}]", "20 w[FEC1]", $"20 w[FEC0{parts[1]}{parts[2]}]"],
+            "RTR" => [$"20 w[FEC0FB{parts[1]}]", "20 w[FEC1]"],
             "TM" => [$"20 w[{parts[1]}]", $"20 w[{parts[1]}{parts[2]}]"],
             "SM" => [$"22 w[{parts[1]}]", $"22 w[{parts[1]}{parts[2]}]"],
             "TR" => [$"20 w[{parts[1]}]"],

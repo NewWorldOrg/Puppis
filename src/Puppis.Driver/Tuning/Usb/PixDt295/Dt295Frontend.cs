@@ -73,7 +73,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
 
     public void Initialise()
     {
-        Dt295Initialisation.Run(chips, pacing);
+        chips.SendingWithoutHolding(() => Dt295Initialisation.Run(chips, pacing));
         Tuned = Dt295Side.Neither;
     }
 
@@ -81,10 +81,31 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
 
     public bool TuneTerrestrial(long hertz, StageTimes? stages = null, TuneWaits? waits = null)
     {
+        try
+        {
+            return TuneTheTerrestrialSide(hertz, stages, waits);
+        }
+        catch
+        {
+            chips.Forget();
+
+            throw;
+        }
+    }
+
+    private bool TuneTheTerrestrialSide(long hertz, StageTimes? stages, TuneWaits? waits)
+    {
         if (Tuned is Dt295Side.Satellite)
         {
             SleepTheSatelliteSide();
+            chips.Forget();
             stages?.Mark("satellite side to sleep");
+        }
+
+        if (chips.HoldsAnything)
+        {
+            bool asHeld = chips.ReadsAsHeld();
+            stages?.Mark("held registers read back", asHeld ? "as held" : "changed, all written");
         }
 
         ushort divider = TerrestrialDivider(hertz);
@@ -111,8 +132,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
         chips.WriteRT(0x12, 0x01);
         pacing.SleepMilliseconds(20);
         chips.ModifyRT(0x6E, 0x7F, 0x00);
-        byte mode = chips.ReadT(0x0E, 1)[0];
-        chips.WriteT(0x0E, (byte)((mode & 0x70) | 0x01));
+        chips.ModifyT(0x0E, 0x70, 0x01);
         chips.WriteT(0x0F, 0x10);
         chips.WriteT(0x01, 0x40);
         chips.WriteT(0x23, 0x4C);
@@ -164,6 +184,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
             stages?.Mark("terrestrial side left");
         }
 
+        chips.Forget();
         SatellitePlan plan = SatellitePlan.For(kilohertz, path);
         chips.WriteS(0x1E, (byte)((chips.ReadS(0x1E, 1)[0] & 0xCF) | 0x20));
         chips.WriteRS(0x11, 0x00, 0xA7);
@@ -266,11 +287,14 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
 
     public void LeaveTheTerrestrialSide()
     {
-        chips.WriteT(0x25, 0x00);
-        chips.WriteT(0x23, 0x4D);
-        chips.WriteT(0x03, 0x90);
-        chips.WriteRT(0x12, 0x00);
-        chips.WriteRT(0x0B, 0x00);
+        chips.SendingEveryWrite(() =>
+        {
+            chips.WriteT(0x25, 0x00);
+            chips.WriteT(0x23, 0x4D);
+            chips.WriteT(0x03, 0x90);
+            chips.WriteRT(0x12, 0x00);
+            chips.WriteRT(0x0B, 0x00);
+        });
         Tuned = Dt295Side.Neither;
     }
 
