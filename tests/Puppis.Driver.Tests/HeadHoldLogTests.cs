@@ -286,18 +286,100 @@ public sealed class HeadHoldLogTests
         using (descrambler)
         {
             descrambler.Descramble(stream.Input[..SyntheticScrambledStream.PacketLength]);
-            clock.Advance(TimeSpan.FromMilliseconds(3900));
+            clock.Advance(TimeSpan.FromMilliseconds(390));
             Assert.NotEmpty(descrambler.Descramble(stream.Input[SyntheticScrambledStream.PacketLength..]));
         }
 
         Assert.Equal(
             [
                 $"Warning {HeldAsItStands}",
-                "Warning The head of the stream reached its size limit under the live hold, 3900.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 5 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
-                "Information The head of the stream, 940 bytes, was handed on 3900.0 ms after the first byte was received under the live hold because it reached its size limit: PAT not seen, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
+                "Warning The head of the stream reached its size limit under the live hold, 390.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 5 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
+                "Information The head of the stream, 940 bytes, was handed on 390.0 ms after the first byte was received under the live hold because it reached its size limit: PAT not seen, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
             ],
             log.Lines
         );
+    }
+
+    private static SyntheticScrambledStream ScrambledVideo(int packets)
+    {
+        SyntheticScrambledStream stream = new();
+
+        for (int packet = 0; packet < packets; packet++)
+        {
+            stream.Scrambled(VideoPid, FirstEcm, odd: false, seed: packet);
+        }
+
+        return stream;
+    }
+
+    [Fact]
+    public void ALiveHeadStillHeldASecondAfterTheFirstByteIsHandedOnAsItStandsAndSaysItReachedItsTimeLimit()
+    {
+        (TransportStreamDescrambler descrambler, SteppedClock clock, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld);
+        byte[] stream = ScrambledVideo(4).Input;
+
+        using (descrambler)
+        {
+            Assert.Empty(descrambler.Descramble(stream[..SyntheticScrambledStream.PacketLength]));
+            clock.Advance(TimeSpan.FromMilliseconds(1000));
+            Assert.Equal(stream.Length, descrambler.Descramble(stream[SyntheticScrambledStream.PacketLength..]).Length);
+        }
+
+        Assert.Equal(
+            [
+                "Warning The head of the stream was held for 1000.0 ms without every programme and ECM being read, so it is handed on as it stands.",
+                "Warning The head of the stream reached its time limit of 1000 ms under the live hold, 1000.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 2 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
+                "Information The head of the stream, 376 bytes, was handed on 1000.0 ms after the first byte was received under the live hold because it reached its time limit of 1000 ms: PAT not seen, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
+            ],
+            log.Lines
+        );
+    }
+
+    [Fact]
+    public void ALiveHeadIsStillHeldJustBeforeItsTimeLimit()
+    {
+        (TransportStreamDescrambler descrambler, SteppedClock clock, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld);
+        byte[] stream = ScrambledVideo(4).Input;
+
+        using (descrambler)
+        {
+            Assert.Empty(descrambler.Descramble(stream[..SyntheticScrambledStream.PacketLength]));
+            clock.Advance(TimeSpan.FromMilliseconds(999));
+            Assert.Empty(descrambler.Descramble(stream[SyntheticScrambledStream.PacketLength..]));
+            Assert.Empty(log.Lines);
+        }
+    }
+
+    [Fact]
+    public void ALiveServiceHeadReachesItsTimeLimitToo()
+    {
+        (TransportStreamDescrambler descrambler, SteppedClock clock, CapturingLogger<TransportStreamDescrambler> log) = Open(ServiceHold(new TableMemory()));
+
+        using (descrambler)
+        {
+            Assert.Empty(descrambler.Descramble(new SyntheticScrambledStream().Pat((1, PmtPid)).Input));
+            Assert.NotEmpty(descrambler.Descramble(After(clock, 1200, ScrambledVideo(1))));
+        }
+
+        Assert.Equal(
+            "Warning The head of the stream reached its time limit of 1000 ms under the service 1 hold, 1200.0 ms after the first byte was received, with this still missing: the PMT of service 1 on PID 0x0101 was not seen.",
+            Assert.Single(log.Lines, line => line.Contains("reached its time limit of", StringComparison.Ordinal) && line.StartsWith("Warning", StringComparison.Ordinal))
+        );
+    }
+
+    [Fact]
+    public void ARecordingHeadHasNoTimeLimit()
+    {
+        (TransportStreamDescrambler descrambler, SteppedClock clock, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.EveryProgramme);
+        byte[] stream = ScrambledVideo(4).Input;
+
+        using (descrambler)
+        {
+            Assert.Empty(descrambler.Descramble(stream[..SyntheticScrambledStream.PacketLength]));
+            clock.Advance(TimeSpan.FromSeconds(30));
+            Assert.Empty(descrambler.Descramble(stream[SyntheticScrambledStream.PacketLength..]));
+            Assert.Empty(log.Lines);
+        }
     }
 
     [Fact]
