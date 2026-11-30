@@ -336,6 +336,25 @@ public sealed class HeadHoldLogTests
     }
 
     [Fact]
+    public void AHeadHandedOnAtItsTimeLimitIsNotTakenToCarryEveryProgrammeUntilEveryProgrammeCanBeRead()
+    {
+        (TransportStreamDescrambler descrambler, SteppedClock clock, _) = Open(HeadHold.WhatIsHeld);
+
+        using (descrambler)
+        {
+            Assert.Empty(descrambler.Descramble(new SyntheticScrambledStream().Pat((1, PmtPid), (2, OtherPmtPid)).Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)]).Input));
+            byte[] head = descrambler.Descramble(After(clock, 1000, ScrambledVideo(1)));
+            Assert.Equal(3 * SyntheticScrambledStream.PacketLength, head.Length);
+            Assert.Equal(head.Length, descrambler.EveryProgrammeFrom);
+
+            byte[] keyed = descrambler.Descramble(new SyntheticScrambledStream().Ecm(EcmPid, FirstEcm).Pmt(OtherPmtPid, 2, null, [(OtherVideoPid, null)]).Input);
+
+            Assert.Equal(2 * SyntheticScrambledStream.PacketLength, keyed.Length);
+            Assert.Equal(SyntheticScrambledStream.PacketLength, descrambler.EveryProgrammeFrom);
+        }
+    }
+
+    [Fact]
     public void ALiveHeadIsStillHeldJustBeforeItsTimeLimit()
     {
         (TransportStreamDescrambler descrambler, SteppedClock clock, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld);

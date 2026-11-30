@@ -237,7 +237,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
         ReportTheHead(met, reached, tables.Length / PacketLength);
         memoryToSettle = live is not null;
         holding = false;
-        NoteWhetherEveryProgrammeIsReadable(output, met is not ServiceCondition);
+        NoteWhetherEveryProgrammeIsReadable(output, met is null ? reached is SizeLimit : met is not ServiceCondition);
         output.Append(tables);
         output.Append(shelf.Written);
 

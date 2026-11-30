@@ -143,6 +143,57 @@ public sealed class EveryProgrammeSeatTests : IDisposable
     }
 
     [Fact]
+    public async Task ARecordingThatJoinsALiveServiceWhoseHoldRunsOutOfTimeIsHandedNoScrambledPacket()
+    {
+        GatedTunerDevice source = new();
+        SteppedClock clock = new(UsbTestSupport.Start);
+        TunerSessionManager manager = Manager(source, clock);
+
+        IReadOnlyList<byte[]> parts = Parts();
+        byte[] withoutTheEcm = parts[0][..^SyntheticScrambledStream.PacketLength];
+
+        TunerSession live = Started(manager, Request("live-1", SessionPurpose.Live));
+        Assert.True(source.Reading.Wait(Deadlock));
+        Task<TunerSession> joining = Task.Run(() => Started(manager, Request("rec-1", SessionPurpose.Recording)));
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        source.Feed(withoutTheEcm);
+        Assert.True(SpinWait.SpinUntil(() => source.Waiting is 0, Deadlock));
+        clock.Advance(TransportStreamDescrambler.LongestLiveHold);
+        TunerSession recording = await joining.WaitAsync(Deadlock);
+        Assert.True(SpinWait.SpinUntil(() => live.Counters.Snapshot().ScrambledPackets > 0, Deadlock));
+
+        source.Feed(parts[0][withoutTheEcm.Length..]);
+        foreach (byte[] part in parts.Skip(1))
+        {
+            source.Feed(part);
+        }
+
+        AssertTheRecordingHadNoScrambledPacket(live, recording);
+    }
+
+    [Fact]
+    public async Task ALiveServiceWithNoRecordingOnItIsHandedItsHeadOnceTheHoldRunsOutOfTime()
+    {
+        GatedTunerDevice source = new();
+        SteppedClock clock = new(UsbTestSupport.Start);
+        TunerSessionManager manager = Manager(source, clock);
+
+        TunerSession live = Started(manager, Request("live-1", SessionPurpose.Live));
+        source.Feed(Parts()[0][..^SyntheticScrambledStream.PacketLength]);
+        Assert.True(SpinWait.SpinUntil(() => source.Waiting is 0, Deadlock));
+        clock.Advance(TransportStreamDescrambler.LongestLiveHold - TimeSpan.FromMilliseconds(1));
+        await source.ReadAgain().WaitAsync(Deadlock);
+        await source.ReadAgain().WaitAsync(Deadlock);
+        Assert.Equal(0, live.Counters.Snapshot().Packets);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        Assert.True(SpinWait.SpinUntil(() => live.Counters.Snapshot().ScrambledPackets > 0, Deadlock));
+        live.Stop();
+        await live.Completion.WaitAsync(Deadlock);
+    }
+
+    [Fact]
     public void ARecordingThatJoinsALiveServiceJustAfterItsHeadWasHandedOnIsHandedNoScrambledPacket()
     {
         GatedTunerDevice source = new();
@@ -274,10 +325,10 @@ public sealed class EveryProgrammeSeatTests : IDisposable
             [new DeviceSettings("adapter0", DeviceKind.Terrestrial)]
         );
 
-    private TunerSessionManager Manager(GatedTunerDevice source) =>
+    private TunerSessionManager Manager(GatedTunerDevice source, TimeProvider? clock = null) =>
         new(
             Configuration,
-            new DescramblingFactory(source),
+            new DescramblingFactory(source, clock ?? new SteppedClock(UsbTestSupport.Start)),
             TimeProvider.System,
             NullLogger<TunerSessionManager>.Instance
         );
@@ -326,13 +377,17 @@ public sealed class EveryProgrammeSeatTests : IDisposable
         return tracker.Snapshot();
     }
 
-    private static TransportStreamDescrambler Descrambler(HeadHold hold) =>
-        new(ConditionalAccessCard.Open(FakeSmartCardService.WithOneCard(out _)), hold: hold);
+    private static TransportStreamDescrambler Descrambler(HeadHold hold, TimeProvider? clock = null) =>
+        new(
+            ConditionalAccessCard.Open(FakeSmartCardService.WithOneCard(out _)),
+            hold: hold,
+            time: clock ?? new SteppedClock(UsbTestSupport.Start)
+        );
 
-    private sealed class DescramblingFactory(GatedTunerDevice source) : ITunerDeviceFactory
+    private sealed class DescramblingFactory(GatedTunerDevice source, TimeProvider clock) : ITunerDeviceFactory
     {
         public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
-            new DescramblingTunerDevice(source, Descrambler(hold), new HoldKeepingCards(), hold: hold);
+            new DescramblingTunerDevice(source, Descrambler(hold, clock), new HoldKeepingCards(), hold: hold);
     }
 
     private sealed class HoldKeepingCards : IDescramblerFactory
@@ -357,15 +412,28 @@ public sealed class EveryProgrammeSeatTests : IDisposable
 
         private readonly BlockingCollection<byte[]> parts = [];
 
+        private TaskCompletionSource readAgain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public ManualResetEventSlim Reading { get; } = new(false);
 
         public long Overflows => 0;
 
+        public int Waiting => parts.Count;
+
         public void Feed(byte[] part) => parts.Add(part);
+
+        public Task ReadAgain()
+        {
+            TaskCompletionSource next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref readAgain, next);
+
+            return next.Task;
+        }
 
         public byte[] Read(int count, CancellationToken cancellationToken)
         {
             Reading.Set();
+            Volatile.Read(ref readAgain).TrySetResult();
 
             return parts.TryTake(out byte[]? part, 20, cancellationToken) ? part : Filler;
         }
