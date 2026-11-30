@@ -233,6 +233,76 @@ public sealed class TunerReceptionChoiceTests
         Assert.Equal([SessionId.Parse("logo")], grant.Displaced);
     }
 
+    private static readonly TuningKey Yonder = new(TunerKind.Terrestrial, 39, 0);
+
+    private static void LeaveMidOpen(TunerPool pool, PoolGrant grant)
+    {
+        Assert.NotNull(pool.StartOpening(grant.DeviceId, grant.Holder));
+        pool.Abandon(grant.DeviceId, grant.Holder);
+    }
+
+    [Fact]
+    public void AnOpeningEveryoneLeftIsUsedForAnotherChannelBeforeAFreeTunerThatReceivesWorse()
+    {
+        Used("north", There, locked: true, 18);
+        Used("south", There, locked: true, 34);
+        Used("north", Here, locked: true, 18);
+        Used("south", Here, locked: true, 34);
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", Yonder, SessionPurpose.Recording, "west"));
+        PoolGrant left = Ask(pool, "left", Here);
+        Assert.Equal("south", left.DeviceId);
+        LeaveMidOpen(pool, left);
+
+        PoolGrant next = Ask(pool, "next", There);
+
+        Assert.Equal("south", next.DeviceId);
+        Assert.Equal(TunerAllocationState.HandingOver, pool.StateOf("south"));
+        Assert.Equal(TunerAllocationState.Free, pool.StateOf("north"));
+    }
+
+    [Fact]
+    public void AFreeTunerIsUsedBeforeAnOpeningEveryoneLeftWhenBothReceiveTheSame()
+    {
+        Used("north", There, locked: true, 33);
+        Used("south", There, locked: true, 34);
+        Used("north", Here, locked: true, 18);
+        Used("south", Here, locked: true, 34);
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", Yonder, SessionPurpose.Recording, "west"));
+        PoolGrant left = Ask(pool, "left", Here);
+        LeaveMidOpen(pool, left);
+
+        PoolGrant next = Ask(pool, "next", There);
+
+        Assert.Equal("north", next.DeviceId);
+        Assert.Equal(TunerAllocationState.Tuning, pool.StateOf("south"));
+    }
+
+    [Fact]
+    public void OfTwoOpeningsEveryoneLeftTheOneThatReceivesTheChannelBetterIsTakenOver()
+    {
+        Used("north", Here, locked: true, 18);
+        Used("south", Here, locked: true, 34);
+        Used("north", There, locked: true, 34);
+        Used("south", There, locked: true, 18);
+        Used("north", Yonder, locked: true, 18);
+        Used("south", Yonder, locked: true, 34);
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", new TuningKey(TunerKind.Terrestrial, 41, 0), SessionPurpose.Recording, "west"));
+        PoolGrant first = Ask(pool, "first", Here);
+        LeaveMidOpen(pool, first);
+        PoolGrant second = Ask(pool, "second", There);
+        LeaveMidOpen(pool, second);
+        Assert.Equal(["south", "north"], [first.DeviceId, second.DeviceId]);
+
+        PoolGrant last = Ask(pool, "last", Yonder);
+
+        Assert.Equal("south", last.DeviceId);
+        Assert.Equal(TunerAllocationState.HandingOver, pool.StateOf("south"));
+        Assert.Equal(TunerAllocationState.Tuning, pool.StateOf("north"));
+    }
+
     [Fact]
     public void AChoiceAmongSeveralIsLoggedOnceWithEveryCandidatesRecord()
     {

@@ -350,6 +350,61 @@ public sealed class TunerTransitionTests
         Assert.False(table.Pool.AwaitReady(Tuner, TimeSpan.Zero));
     }
 
+    private static (Table Table, OpenTicket Left) AnOpeningEveryoneLeft()
+    {
+        Table table = new();
+        table.Ask("left", SessionPurpose.Live, Here);
+        OpenTicket ticket = table.Pool.StartOpening(Tuner, SessionId.Parse("left"))!;
+        table.Pool.Abandon(Tuner, SessionId.Parse("left"));
+
+        return (table, ticket);
+    }
+
+    [Fact]
+    public async Task AnOpeningEveryoneLeftIsTakenOverForAnotherChannelAndPassesToItOnceItLands()
+    {
+        (Table table, OpenTicket left) = AnOpeningEveryoneLeft();
+        var device = new ClosableTunerDevice();
+
+        PoolGrant next = table.Ask("next", SessionPurpose.Live, There);
+        TunerClearance clearance = table.Pool.Clearance(Tuner, next.Holder)!;
+
+        Assert.Equal(PoolVerdict.Granted, next.Verdict);
+        Assert.Equal(State.HandingOver, table.Now);
+        Assert.False(clearance.Cleared.IsCompleted);
+
+        table.Pool.Opened(left, device);
+
+        Assert.True(device.Disposed);
+        Assert.Equal(State.Tuning, table.Now);
+        Assert.True(clearance.Cleared.IsCompletedSuccessfully);
+        Assert.True(await clearance.Cleared);
+        Assert.True(table.Pool.StartOpening(Tuner, next.Holder)!.Starts);
+        Assert.Equal(0, table.Pool.RefusedTransitions);
+    }
+
+    [Fact]
+    public void AnOpeningEveryoneLeftGoesBackToItsOpenWhenTheRequestThatTookItLeavesToo()
+    {
+        (Table table, OpenTicket left) = AnOpeningEveryoneLeft();
+        PoolGrant next = table.Ask("next", SessionPurpose.Live, There);
+
+        table.Pool.Abandon(Tuner, next.Holder);
+
+        TunerAllocationView settled = Assert.Single(table.Pool.Snapshot());
+        Assert.Equal(State.Tuning, settled.State);
+        Assert.Empty(settled.Sinks);
+        Assert.True(settled.OpeningInFlight);
+
+        PoolGrant last = table.Ask("last", SessionPurpose.Live, Yonder);
+        table.Pool.Opened(left, new ClosableTunerDevice());
+
+        Assert.Equal(PoolVerdict.Granted, last.Verdict);
+        Assert.Equal(State.Tuning, table.Now);
+        Assert.True(table.Pool.StartOpening(Tuner, last.Holder)!.Starts);
+        Assert.Equal(0, table.Pool.RefusedTransitions);
+    }
+
     [Fact]
     public void AReportFromSomeoneTheTunerIsNotForMovesNothing()
     {

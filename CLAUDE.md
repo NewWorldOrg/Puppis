@@ -180,7 +180,10 @@ invariant, not every way, and its self-check states what walks past it.
   noise when it differs by 2 dB or more, then a tuner with no operation in flight,
   then a tuner the driver keeps open, then the order of the configuration. Only a
   tuner whose operation has been in flight for more than three seconds comes after
-  the rest whatever its record, because it may be hung. A tuner somebody is on is
+  the rest whatever its record, because it may be hung. An open every request has
+  left is a tuner nobody is on with an operation in flight: a request for the same
+  channel takes the open over, and one for another channel takes the tuner and
+  opens it afresh once that open has landed. A tuner somebody is on is
   never taken or moved for the sake of reception, and a poor record never refuses
   a request.
 - **A use that never held the lock is written down only while another tuner had

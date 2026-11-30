@@ -596,9 +596,12 @@ public sealed class TunerPool(
         foreach (IdleCandidate candidate in ReceptionOrder.Arrange(idle))
         {
             Entry entry = entries[candidate.DeviceId];
-            PoolGrant? grant = entry.State is TunerAllocationState.Ready
-                ? TakeATunerNobodyIsOn(entry, request, after)
-                : TakeAFreeTuner(entry, request, after);
+            PoolGrant? grant = entry.State switch
+            {
+                TunerAllocationState.Ready => TakeATunerNobodyIsOn(entry, request, after),
+                TunerAllocationState.Tuning => TakeAnOpeningEveryoneLeft(entry, request, after),
+                _ => TakeAFreeTuner(entry, request, after),
+            };
 
             if (grant is null)
             {
@@ -618,8 +621,12 @@ public sealed class TunerPool(
         {
             TunerAllocationState.Free or TunerAllocationState.Measuring => !HoldsBack(entry, request),
             TunerAllocationState.Ready => entry.Current is not null,
+            TunerAllocationState.Tuning => IsAnOpeningEveryoneLeft(entry),
             _ => false,
         };
+
+    private static bool IsAnOpeningEveryoneLeft(Entry entry) =>
+        entry.Current is { Sinks.Count: 0, InFlight: true, Expired: false };
 
     private void SayWhichWasChosen(IdleCandidate chosen, IdleCandidate[] among, PoolRequest request, List<Action> after)
     {
@@ -823,6 +830,42 @@ public sealed class TunerPool(
         SessionId[] displaced = [.. taken.Sinks.Select(sink => sink.SessionId)];
         string names = string.Join("', '", displaced.Select(session => session.Value));
 
+        return TakeOver(
+            loser,
+            taken,
+            request,
+            displaced,
+            $"The tuner '{loser.DeviceId}' goes to '{request.SessionId}' for {request.Purpose.ToString().ToLowerInvariant()} on {request.Tuning}, which outranks '{names}'.",
+            after
+        );
+    }
+
+    private PoolGrant? TakeAnOpeningEveryoneLeft(Entry entry, PoolRequest request, List<Action> after)
+    {
+        if (entry.Current is not { } left || !Move(entry, TunerAllocationEvent.TakeOver))
+        {
+            return null;
+        }
+
+        return TakeOver(
+            entry,
+            left,
+            request,
+            [],
+            $"The tuner '{entry.DeviceId}' is still being opened on {left.Tuning} for nobody any more, so '{request.SessionId}' takes it for {request.Tuning} once that open has landed.",
+            after
+        );
+    }
+
+    private PoolGrant TakeOver(
+        Entry loser,
+        Occupancy taken,
+        PoolRequest request,
+        SessionId[] displaced,
+        string detail,
+        List<Action> after
+    )
+    {
         if (loser.Previous is null)
         {
             loser.Previous = taken;
@@ -851,7 +894,7 @@ public sealed class TunerPool(
             request.SessionId,
             NeedsTuning: true,
             displaced,
-            $"The tuner '{loser.DeviceId}' goes to '{request.SessionId}' for {request.Purpose.ToString().ToLowerInvariant()} on {request.Tuning}, which outranks '{names}'.",
+            detail,
             taken.Holder,
             handover.Task
         );
