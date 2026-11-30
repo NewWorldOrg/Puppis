@@ -73,6 +73,7 @@ public sealed record TunerReadiness(bool Ready, TunerRefusal? Refusal, bool Lead
 public enum ClearanceKind
 {
     AHandOver,
+    AnOpenEveryoneLeft,
     AClose,
     AMeasurement,
 }
@@ -259,6 +260,8 @@ public sealed class TunerPool(
         public int InFlight { get; set; }
 
         public DateTimeOffset HandoverSince { get; set; }
+
+        public ClearanceKind HandoverAwaits { get; set; } = ClearanceKind.AHandOver;
 
         public bool IsOccupied =>
             State is TunerAllocationState.Tuning
@@ -581,8 +584,7 @@ public sealed class TunerPool(
     {
         IdleCandidate[] idle =
         [
-            .. Usable(request)
-                .Where(entry => IsIdleFor(entry, request))
+            .. IdleTunersFor(request)
                 .Select(entry => new IdleCandidate(
                     entry.DeviceId,
                     IsStill(entry),
@@ -627,6 +629,18 @@ public sealed class TunerPool(
 
     private static bool IsAnOpeningEveryoneLeft(Entry entry) =>
         entry.Current is { Sinks.Count: 0, InFlight: true, Expired: false };
+
+    private static bool IsLeftMidOpen(Entry entry) =>
+        entry.State is TunerAllocationState.Tuning && IsAnOpeningEveryoneLeft(entry);
+
+    private IEnumerable<Entry> IdleTunersFor(PoolRequest request)
+    {
+        Entry[] idle = [.. Usable(request).Where(entry => IsIdleFor(entry, request))];
+
+        return request.Purpose is SessionPurpose.Live || idle.All(IsLeftMidOpen)
+            ? idle
+            : idle.Where(entry => !IsLeftMidOpen(entry));
+    }
 
     private void SayWhichWasChosen(IdleCandidate chosen, IdleCandidate[] among, PoolRequest request, List<Action> after)
     {
@@ -853,7 +867,8 @@ public sealed class TunerPool(
             request,
             [],
             $"The tuner '{entry.DeviceId}' is still being opened on {left.Tuning} for nobody any more, so '{request.SessionId}' takes it for {request.Tuning} once that open has landed.",
-            after
+            after,
+            ClearanceKind.AnOpenEveryoneLeft
         );
     }
 
@@ -863,7 +878,8 @@ public sealed class TunerPool(
         PoolRequest request,
         SessionId[] displaced,
         string detail,
-        List<Action> after
+        List<Action> after,
+        ClearanceKind awaits = ClearanceKind.AHandOver
     )
     {
         if (loser.Previous is null)
@@ -884,6 +900,7 @@ public sealed class TunerPool(
         var handover = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         loser.Handover = handover;
         loser.HandoverSince = timeProvider.GetUtcNow();
+        loser.HandoverAwaits = awaits;
         loser.Current = new Occupancy(request.Tuning, request.SessionId);
         Attach(loser, loser.Current, request);
         SettleTheHandover(loser, after);
@@ -1067,7 +1084,7 @@ public sealed class TunerPool(
     {
         if (entry.State is TunerAllocationState.HandingOver && entry.Handover is { } handover)
         {
-            return new TunerClearance(handover.Task, entry.HandoverSince, ClearanceKind.AHandOver);
+            return new TunerClearance(handover.Task, entry.HandoverSince, entry.HandoverAwaits);
         }
 
         return entry.Measuring is { } stopping
