@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Reception;
 using Puppis.Driver.Sessions;
 using Puppis.Driver.Tuning;
 using Puppis.Driver.Tuning.Dvb;
@@ -438,6 +441,98 @@ public sealed class TunerOpeningTests : IDisposable
 
         factory.FinishClosing();
         await StopAsync(next);
+    }
+
+    [Fact]
+    public async Task ARequestForAnotherChannelTakesTheOpenEveryoneLeftOnTheTunerThatReceivesItBetter()
+    {
+        var book = new ReceptionBook();
+
+        foreach (int channel in new[] { 55, 57, 59 })
+        {
+            Received(book, "slow", channel, 18);
+            Received(book, "fast", channel, 34);
+        }
+
+        var factory = new TunerByTunerFactory();
+        TunerSessionManager manager = new(
+            Configuration("slow", "fast"),
+            factory,
+            TimeProvider.System,
+            NullLogger<TunerSessionManager>.Instance,
+            handOverLimit: Deadlock,
+            reception: book
+        );
+        using var leavingFirst = new CancellationTokenSource();
+        using var leavingSecond = new CancellationTokenSource();
+
+        Task<SessionStart> first = manager.BeginAsync(Request("first", SessionPurpose.Live, 55), leavingFirst.Token);
+        factory.AwaitOpening("fast");
+        await leavingFirst.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(Deadlock));
+
+        Task<SessionStart> second = manager.BeginAsync(Request("second", SessionPurpose.Live, 57), leavingSecond.Token);
+        await leavingSecond.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(Deadlock));
+
+        Task<SessionStart> last = manager.BeginAsync(Request("last", SessionPurpose.Live, 59));
+        factory.OpenEverything();
+        TunerSession served = await StartedAsync(last);
+
+        Assert.Equal("fast", served.DeviceId);
+        Assert.Equal(0, factory.OpensOn("slow"));
+        Assert.Equal(2, factory.OpensOn("fast"));
+
+        await StopAsync(served);
+    }
+
+    private static void Received(ReceptionBook book, string deviceId, int channel, double decibels) =>
+        book.Note(
+            deviceId,
+            ReceptionChannel.Of(new TuningKey(TunerKind.Terrestrial, channel, TuningKey.WholeStream)),
+            new ReceptionResult(DateTimeOffset.UtcNow, true, decibels),
+            () => true
+        );
+
+    private sealed class TunerByTunerFactory : ITunerDeviceFactory
+    {
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> began = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> released = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, int> opens = new(StringComparer.Ordinal);
+        private volatile bool atOnce;
+
+        public int OpensOn(string deviceId) => opens.GetValueOrDefault(deviceId);
+
+        public void AwaitOpening(string deviceId) => Assert.True(Began(deviceId).Wait(Deadlock));
+
+        public void OpenEverything()
+        {
+            atOnce = true;
+
+            foreach (string deviceId in new[] { "slow", "fast" })
+            {
+                Released(deviceId).Release(16);
+            }
+        }
+
+        public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold)
+        {
+            string deviceId = device.Id!;
+
+            opens.AddOrUpdate(deviceId, 1, static (_, count) => count + 1);
+            Began(deviceId).Release();
+
+            if (!atOnce)
+            {
+                Assert.True(Released(deviceId).Wait(Deadlock));
+            }
+
+            return new FakeTunerDevice(tuning.PhysicalChannel);
+        }
+
+        private SemaphoreSlim Began(string deviceId) => began.GetOrAdd(deviceId, static _ => new SemaphoreSlim(0));
+
+        private SemaphoreSlim Released(string deviceId) => released.GetOrAdd(deviceId, static _ => new SemaphoreSlim(0));
     }
 
     [Fact]
