@@ -8,6 +8,8 @@ public sealed class TransportStreamDescrambler : IDescrambler
 
     public const int LongestHold = 8 * 1024 * 1024;
 
+    public static readonly TimeSpan LongestLiveHold = TimeSpan.FromSeconds(1);
+
     public const byte EcmTableId = 0x82;
 
     private const byte SyncByte = 0x47;
@@ -29,6 +31,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
     private const string ServiceCondition = "service";
 
     private const byte PayloadPresent = 0x10;
+
+    private const string SizeLimit = "size limit";
+
+    private static readonly string TimeLimit = $"time limit of {LongestLiveHold.TotalMilliseconds:0} ms";
 
     private readonly IConditionalAccess card;
 
@@ -218,29 +224,52 @@ public sealed class TransportStreamDescrambler : IDescrambler
         }
 
         string? met = ConditionMet();
+        string? reached = met is null ? LimitReached() : null;
 
-        if (met is null && shelf.Length < holdLimit)
+        if (met is null && reached is null)
         {
             return false;
         }
 
-        if (met is null)
+        SayTheHeadGoesAsItStands(reached);
+
+        byte[] tables = TablesInFront();
+        ReportTheHead(met, reached, tables.Length / PacketLength);
+        memoryToSettle = live is not null;
+        holding = false;
+        NoteWhetherEveryProgrammeIsReadable(output, met is null ? reached is SizeLimit : met is not ServiceCondition);
+        output.Append(tables);
+        output.Append(shelf.Written);
+
+        return true;
+    }
+
+    private string? LimitReached()
+    {
+        if (shelf.Length >= holdLimit)
+        {
+            return SizeLimit;
+        }
+
+        return HeadHolds.ReadsFromTheLock(hold) && head.SinceTheFirstByte >= LongestLiveHold ? TimeLimit : null;
+    }
+
+    private void SayTheHeadGoesAsItStands(string? reached)
+    {
+        if (reached is SizeLimit)
         {
             logger?.LogWarning(
                 "The head of the stream was held for {Bytes} bytes without every programme and ECM being read, so it is handed on as it stands.",
                 shelf.Length
             );
         }
-
-        byte[] tables = TablesInFront();
-        ReportTheHead(met, tables.Length / PacketLength);
-        memoryToSettle = live is not null;
-        holding = false;
-        NoteWhetherEveryProgrammeIsReadable(output, met is not ServiceCondition);
-        output.Append(tables);
-        output.Append(shelf.Written);
-
-        return true;
+        else if (reached is not null)
+        {
+            logger?.LogWarning(
+                "The head of the stream was held for {Milliseconds:0.0} ms without every programme and ECM being read, so it is handed on as it stands.",
+                head.SinceTheFirstByte.TotalMilliseconds
+            );
+        }
     }
 
     private void NoteWhetherEveryProgrammeIsReadable(ByteShelf output, bool letGoForEveryProgramme = false)
@@ -677,7 +706,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
     private IEnumerable<int> HeldOn(HashSet<int> pids) =>
         waiting.Select(offset => PidOf(shelf.At(offset, PacketLength))).Where(pids.Contains);
 
-    private void ReportTheHead(string? met, int tablePackets)
+    private void ReportTheHead(string? met, string? reached, int tablePackets)
     {
         if (headReported || logger is null)
         {
@@ -689,6 +718,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
             shelf.Length,
             head.SinceTheFirstByte.TotalMilliseconds,
             met,
+            reached ?? string.Empty,
             met is null ? WhatIsStillMissing() : string.Empty,
             HeadTimes,
             tablePackets
@@ -707,14 +737,15 @@ public sealed class TransportStreamDescrambler : IDescrambler
         if (report.Met is null)
         {
             logger.LogWarning(
-                "The head of the stream reached its size limit under the {Hold} hold, {Milliseconds:0.0} ms after the first byte was received, with this still missing: {Missing}.",
+                "The head of the stream reached its {Limit} under the {Hold} hold, {Milliseconds:0.0} ms after the first byte was received, with this still missing: {Missing}.",
+                report.Limit,
                 HoldName,
                 report.HeldMilliseconds,
                 report.Missing
             );
         }
 
-        string why = report.Met is null ? "it reached its size limit" : $"the {report.Met} condition was met";
+        string why = report.Met is null ? $"it reached its {report.Limit}" : $"the {report.Met} condition was met";
 
         if (live is null)
         {
@@ -974,7 +1005,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
 
     private sealed record Settled(StreamTables? Carried);
 
-    private sealed record HeadReport(int Bytes, double HeldMilliseconds, string? Met, string Missing, string Times, int TablePackets);
+    private sealed record HeadReport(int Bytes, double HeldMilliseconds, string? Met, string Limit, string Missing, string Times, int TablePackets);
 
     private sealed class EcmState
     {
