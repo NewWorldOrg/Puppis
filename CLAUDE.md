@@ -183,7 +183,9 @@ invariant, not every way, and its self-check states what walks past it.
   the rest whatever its record, because it may be hung. An open every request has
   left is a tuner nobody is on with an operation in flight: a request for the same
   channel takes the open over, and one for another channel takes the tuner and
-  opens it afresh once that open has landed. A tuner somebody is on is
+  opens it afresh once that open has landed. Only a viewer weighs such a tuner
+  against the rest by its record; any other purpose takes it only when no other
+  tuner nobody is on can be had. A tuner somebody is on is
   never taken or moved for the sake of reception, and a poor record never refuses
   a request.
 - **A use that never held the lock is written down only while another tuner had
@@ -197,8 +199,8 @@ invariant, not every way, and its self-check states what walks past it.
   that can use the tuner takes it: the measurement is told to stop, and the
   request waits for the one device call already in flight, for no longer than an
   open may take from the moment it stopped the measurement. A request whose wait
-  for a measurement or a close runs out is decided once more without that tuner
-  rather than refused. A measurement takes no transport stream and asks no card,
+  for a measurement, a close or an open everyone left runs out is decided once
+  more without that tuner rather than refused. A measurement takes no transport stream and asks no card,
   leaves the device as it found it, holds no channel back and counts towards no
   fault unless the device fails while its signal is read; a fault it finds is
   applied in the same step that ends it, never to whoever took the tuner since.

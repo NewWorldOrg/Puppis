@@ -700,12 +700,7 @@ public sealed class TunerSessionManager(
         }
         catch (TimeoutException)
         {
-            var why = new TunerRefusal(
-                SessionRefusal.DeviceBusy,
-                clearance.Awaits is ClearanceKind.AMeasurement
-                    ? $"The device '{deviceId}' was asked for '{sessionId}', and {TunerPool.MeasurementUnderWay} on it did not stop within {limit}."
-                    : $"The device '{deviceId}' was asked for '{sessionId}', and what was on it did not let go within {limit}."
-            );
+            var why = new TunerRefusal(SessionRefusal.DeviceBusy, WhyTheWaitRanOut(clearance, deviceId, sessionId, limit));
 
             claim.GiveUpOn(clearance, why);
 
@@ -770,6 +765,16 @@ public sealed class TunerSessionManager(
             tuned: ticket.Tunes
         );
     }
+
+    private static string WhyTheWaitRanOut(TunerClearance clearance, string deviceId, SessionId sessionId, TimeSpan limit) =>
+        clearance.Awaits switch
+        {
+            ClearanceKind.AMeasurement =>
+                $"The device '{deviceId}' was asked for '{sessionId}', and {TunerPool.MeasurementUnderWay} on it did not stop within {limit}.",
+            ClearanceKind.AnOpenEveryoneLeft =>
+                $"The device '{deviceId}' was asked for '{sessionId}', and the open on it that everyone had left did not land within {limit}.",
+            _ => $"The device '{deviceId}' was asked for '{sessionId}', and what was on it did not let go within {limit}.",
+        };
 
     private TimeSpan LimitOf(TunerClearance clearance) =>
         clearance.Awaits is ClearanceKind.AMeasurement ? measurementStop : handOver;
