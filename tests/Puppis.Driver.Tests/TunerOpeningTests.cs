@@ -486,6 +486,72 @@ public sealed class TunerOpeningTests : IDisposable
         await StopAsync(served);
     }
 
+    private TunerSessionManager ReceivingBetterOnFast(TunerByTunerFactory factory, TimeSpan handOver)
+    {
+        var book = new ReceptionBook();
+
+        foreach (int channel in new[] { 55, 57 })
+        {
+            Received(book, "slow", channel, 18);
+            Received(book, "fast", channel, 34);
+        }
+
+        return new TunerSessionManager(
+            Configuration("slow", "fast"),
+            factory,
+            TimeProvider.System,
+            NullLogger<TunerSessionManager>.Instance,
+            handOverLimit: handOver,
+            reception: book
+        );
+    }
+
+    private static async Task LeaveAnOpenHangingOnFastAsync(TunerSessionManager manager, TunerByTunerFactory factory)
+    {
+        using var leaving = new CancellationTokenSource();
+
+        Task<SessionStart> first = manager.BeginAsync(Request("first", SessionPurpose.Live, 55), leaving.Token);
+        factory.AwaitOpening("fast");
+        await leaving.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(Deadlock));
+    }
+
+    [Fact]
+    public async Task ARecordingDoesNotWaitOnAnOpenEveryoneLeftWhileAnotherTunerIsFree()
+    {
+        var factory = new TunerByTunerFactory();
+        TunerSessionManager manager = ReceivingBetterOnFast(factory, TimeSpan.FromSeconds(2));
+        await LeaveAnOpenHangingOnFastAsync(manager, factory);
+
+        Task<SessionStart> recording = manager.BeginAsync(Request("rec", SessionPurpose.Recording, 57));
+        factory.OpenOn("slow");
+        TunerSession served = await StartedAsync(recording);
+
+        Assert.Equal("slow", served.DeviceId);
+        Assert.Equal(1, factory.OpensOn("fast"));
+
+        factory.OpenEverything();
+        await StopAsync(served);
+    }
+
+    [Fact]
+    public async Task AViewerWhoseWaitOnAnOpenEveryoneLeftRunsOutIsServedByAnotherTuner()
+    {
+        var factory = new TunerByTunerFactory();
+        TunerSessionManager manager = ReceivingBetterOnFast(factory, TimeSpan.FromMilliseconds(500));
+        await LeaveAnOpenHangingOnFastAsync(manager, factory);
+
+        Task<SessionStart> viewer = manager.BeginAsync(Request("viewer", SessionPurpose.Live, 57));
+        factory.OpenOn("slow");
+        TunerSession served = await StartedAsync(viewer);
+
+        Assert.Equal("slow", served.DeviceId);
+        Assert.Equal(1, factory.OpensOn("fast"));
+
+        factory.OpenEverything();
+        await StopAsync(served);
+    }
+
     private static void Received(ReceptionBook book, string deviceId, int channel, double decibels) =>
         book.Note(
             deviceId,
@@ -504,6 +570,8 @@ public sealed class TunerOpeningTests : IDisposable
         public int OpensOn(string deviceId) => opens.GetValueOrDefault(deviceId);
 
         public void AwaitOpening(string deviceId) => Assert.True(Began(deviceId).Wait(Deadlock));
+
+        public void OpenOn(string deviceId) => Released(deviceId).Release(16);
 
         public void OpenEverything()
         {

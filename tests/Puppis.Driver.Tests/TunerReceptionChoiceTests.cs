@@ -261,6 +261,60 @@ public sealed class TunerReceptionChoiceTests
         Assert.Equal(TunerAllocationState.Free, pool.StateOf("north"));
     }
 
+    [Theory]
+    [InlineData(SessionPurpose.Recording)]
+    [InlineData(SessionPurpose.Scan)]
+    [InlineData(SessionPurpose.Survey)]
+    [InlineData(SessionPurpose.SurveyNow)]
+    [InlineData(SessionPurpose.Logo)]
+    public void AnythingButAViewerTakesAFreeTunerThatReceivesWorseRatherThanWaitOnAnOpeningEveryoneLeft(SessionPurpose purpose)
+    {
+        Used("north", There, locked: true, 18);
+        Used("south", There, locked: true, 34);
+        Used("north", Here, locked: true, 18);
+        Used("south", Here, locked: true, 34);
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", Yonder, SessionPurpose.Recording, "west"));
+        PoolGrant left = Ask(pool, "left", Here);
+        Assert.Equal("south", left.DeviceId);
+        LeaveMidOpen(pool, left);
+
+        PoolGrant next = Ask(pool, "next", There, purpose);
+
+        Assert.Equal("north", next.DeviceId);
+        Assert.Equal(TunerAllocationState.Tuning, pool.StateOf("south"));
+    }
+
+    [Fact]
+    public void ARecordingTakesAnOpeningEveryoneLeftWhenNoOtherTunerIsIdle()
+    {
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", Yonder, SessionPurpose.Recording, "west"));
+        Settle(pool, Ask(pool, "viewer", Here, SessionPurpose.Live, "north"));
+        PoolGrant left = Ask(pool, "left", Here, SessionPurpose.Live, "south");
+        LeaveMidOpen(pool, left);
+
+        PoolGrant next = Ask(pool, "next", There, SessionPurpose.Recording);
+
+        Assert.Equal("south", next.DeviceId);
+        Assert.Equal(TunerAllocationState.HandingOver, pool.StateOf("south"));
+        Assert.Equal(TunerAllocationState.InUse, pool.StateOf("north"));
+    }
+
+    [Fact]
+    public void AWaitOnAnOpeningEveryoneLeftIsToldApartFromAHandOverFromSomebody()
+    {
+        TunerPool pool = Pool();
+        Settle(pool, Ask(pool, "rec", Yonder, SessionPurpose.Recording, "west"));
+        Settle(pool, Ask(pool, "viewer", Here, SessionPurpose.Live, "north"));
+        PoolGrant left = Ask(pool, "left", Here, SessionPurpose.Live, "south");
+        LeaveMidOpen(pool, left);
+
+        PoolGrant next = Ask(pool, "next", There, SessionPurpose.Recording);
+
+        Assert.Equal(ClearanceKind.AnOpenEveryoneLeft, pool.Clearance("south", next.Holder)!.Awaits);
+    }
+
     [Fact]
     public void AFreeTunerIsUsedBeforeAnOpeningEveryoneLeftWhenBothReceiveTheSame()
     {
