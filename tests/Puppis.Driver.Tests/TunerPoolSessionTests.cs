@@ -372,6 +372,7 @@ public sealed class TunerPoolSessionTests : IDisposable
 
         Assert.Equal(SessionStopReason.Preempted, holder.StopReason);
         Assert.Equal(SessionStopReason.Preempted, rider.StopReason);
+        rider.WaitForEnd(Deadlock);
         Assert.Equal(SessionState.Failed, rider.State);
     }
 
