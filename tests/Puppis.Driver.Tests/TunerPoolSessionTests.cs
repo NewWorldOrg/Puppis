@@ -306,6 +306,7 @@ public sealed class TunerPoolSessionTests : IDisposable
 
         TunerSession scan = Started(manager, Request("s-1", SessionPurpose.Scan));
         TunerSession recording = Started(manager, Request("s-2", SessionPurpose.Recording, channel: 57));
+        scan.WaitForEnd(Deadlock);
 
         Assert.Equal(SessionState.Failed, scan.State);
         Assert.Equal(SessionStopReason.Preempted, scan.StopReason);
