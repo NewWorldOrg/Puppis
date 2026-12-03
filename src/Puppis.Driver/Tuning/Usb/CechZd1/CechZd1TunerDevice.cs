@@ -8,7 +8,7 @@ using Puppis.Driver.Tuning.Usb.Bridge;
 
 namespace Puppis.Driver.Tuning.Usb.CechZd1;
 
-public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
+public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySource
 {
     public static readonly UsbModel Model = new(0x054C, 0x04B2);
 
@@ -24,14 +24,15 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
     private readonly TurnTakingConnection usb;
     private readonly CechZd1Frontend frontend;
     private readonly TransportCapture capture;
-    private readonly IUsbBulkReader reader;
     private readonly DevicePacing pacing;
     private readonly TimeSpan bytePatience;
     private readonly CechZd1Standby? standby;
     private readonly CaptureUnpacker unpacker = new();
     private readonly List<byte> packets = [];
     private readonly byte[] transfer = new byte[TransportCapture.TransferBytes];
+    private IUsbBulkReader reader;
     private ILogger? logger;
+    private bool broken;
     private long opened;
     private long hertz;
     private bool firstBytesReported;
@@ -295,6 +296,65 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         }
     }
 
+    public void Retune(DvbChannel channel, TunerOpening opening, CancellationToken stopping)
+    {
+        if (channel is not TerrestrialChannel terrestrial)
+        {
+            throw DvbFailure.Refused($"{usb.Path}: the usb tuner receives terrestrial broadcasting only, and it was asked to tune to a satellite.");
+        }
+
+        long next = DvbFrequency.TerrestrialHertz(terrestrial.PhysicalChannel);
+        string what = opening.On(Hardware);
+        using HeldTurn turn = usb.TakeTurn();
+        ObjectDisposedException.ThrowIf(closed, this);
+        stopping.ThrowIfCancellationRequested();
+        var stages = new OpeningStages(Stopwatch.GetTimestamp(), kept.Memory);
+
+        try
+        {
+            if (!(Quietly(capture.Stop) & Quietly(reader.Dispose)))
+            {
+                throw DvbFailure.Refused($"{usb.Path}: the capture on {hertz / 1000} kHz could not be stopped, so the tuner is not tuned again.");
+            }
+
+            packets.Clear();
+            unpacker.Forget();
+            capture.Prepare();
+            stages.Mark("capture");
+            stopping.ThrowIfCancellationRequested();
+            var tune = new StageTimes(frontend.Pacing.Clock);
+            tune.Count(() => kept.Memory.Requests, frontend.Pacing);
+
+            if (TuneOrSayWhy(kept, next, tune, logger, what) is SearchOutcome.Failed)
+            {
+                logger?.LogInformation("{Opening}: tuning again did not lock and took {Stages}.", what, tune);
+
+                throw DvbFailure.NoLock(
+                    $"{usb.Path}: the demodulator did not synchronise on {next / 1000} kHz. Nothing was received, so no bytes will follow."
+                );
+            }
+
+            stages.Mark("tune");
+            stopping.ThrowIfCancellationRequested();
+            reader = usb.ReadBulk(TransportCapture.Endpoint, TransportCapture.TransferBytes, TransportCapture.TransfersInFlight);
+            capture.Start();
+            stages.Mark("start");
+        }
+        catch (Exception failed) when (failed is not (OperationCanceledException or OutOfMemoryException) && !IsNoLock(failed))
+        {
+            broken = true;
+
+            throw;
+        }
+
+        hertz = next;
+        opened = stages.Started;
+        firstBytesReported = false;
+        Report(logger, next, stages, "tuned again");
+    }
+
+    private static bool IsNoLock(Exception failed) => failed is DvbDeviceException { Failure: TuningFailure.NoLock };
+
     public SignalQuality Measure() => CechZd1Signal.QualityOf(ReadSignalWhileOpen());
 
     public byte[] Read(int count, CancellationToken cancellationToken)
@@ -339,7 +399,7 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         long began = Stopwatch.GetTimestamp();
         bool stopped = Quietly(capture.Stop) & Quietly(reader.Dispose);
 
-        if (stopped)
+        if (stopped && !broken)
         {
             Rest(kept, standby);
         }

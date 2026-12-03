@@ -18,6 +18,7 @@ public enum TunerAllocationState
 public enum TunerAllocationEvent
 {
     Claim,
+    Retune,
     Ride,
     TakeSeat,
     Promoted,
@@ -67,6 +68,7 @@ public static class TunerTransitions
         (Free, TunerAllocationEvent.Claim, Tuning),
         (Ready, TunerAllocationEvent.Claim, Tuning),
         (Measuring, TunerAllocationEvent.Claim, Tuning),
+        (Ready, TunerAllocationEvent.Retune, Tuning),
 
         (Free, TunerAllocationEvent.MeasureBegan, Measuring),
         (Measuring, TunerAllocationEvent.MeasureEnded, Free),

@@ -189,7 +189,16 @@ invariant, not every way, and its self-check states what walks past it.
   against the rest by its record; any other purpose takes it only when no other
   tuner nobody is on can be had. A tuner somebody is on is
   never taken or moved for the sake of reception, and a poor record never refuses
-  a request.
+  a request. A live request that names the live session it replaces stops that
+  session first, or finds the tuner it left when it has already stopped. When
+  nothing else was on its tuner, that tuner comes before the
+  other tuners nobody is on unless one of them locks more often on the new channel
+  or receives it 2 dB better, and it is tuned to the new channel without being
+  closed: the session and its reader are new, and the descrambler keeps the card
+  and starts its tables, keys and held head afresh. A retune that fails at the
+  device closes the tuner and opens it afresh; a PT3 does so on any failure. A
+  new channel that does not lock is refused as an open would be, and the old
+  channel is not taken up again.
 - **A use that never held the lock is written down only while another tuner had
   read its lock on that channel within the last two sampling intervals.**
   Otherwise the station may be off the air, and the result is thrown away rather

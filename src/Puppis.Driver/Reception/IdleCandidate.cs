@@ -6,5 +6,6 @@ public sealed record IdleCandidate(
     bool Ready,
     ReceptionStanding Standing,
     bool HeldForAReturn = false,
-    bool MayBeHung = false
+    bool MayBeHung = false,
+    bool Retunes = false
 );

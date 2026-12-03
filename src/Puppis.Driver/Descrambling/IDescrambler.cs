@@ -24,6 +24,8 @@ public interface IDescrambler : IDisposable
     byte[] Descramble(ReadOnlySpan<byte> stream);
 
     byte[] WhatItCouldNotRead();
+
+    IDescrambler? Afresh(HeadHold hold) => null;
 }
 
 public interface IDescramblerFactory

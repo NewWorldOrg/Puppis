@@ -31,7 +31,8 @@ public static class ReceptionOrder
         IdleCandidate[] clearest = WithinReachOfTheBestCarrierToNoise(WithTheHighestLockRatio(candidates));
 
         return clearest
-            .OrderBy(candidate => candidate.Still ? 0 : 1)
+            .OrderBy(candidate => candidate.Retunes ? 0 : 1)
+            .ThenBy(candidate => candidate.Still ? 0 : 1)
             .ThenBy(candidate => candidate.Ready ? 0 : 1)
             .ThenBy(candidate => candidate.HeldForAReturn ? 1 : 0)
             .First();

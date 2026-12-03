@@ -18,7 +18,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
     private readonly ILogger? logger;
 
-    private readonly HeadHold hold;
+    private HeadHold hold;
 
     private readonly Lock gate = new();
 
@@ -28,7 +28,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
     private Task<IDescrambler?>? asking;
 
-    private readonly long opened = Stopwatch.GetTimestamp();
+    private long opened = Stopwatch.GetTimestamp();
 
     private int scrambledReads;
 
@@ -65,6 +65,8 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         this.hold = hold ?? HeadHold.EveryProgramme;
         asksAgainAt = this.time.GetUtcNow() + BetweenAsksForTheCard;
     }
+
+    public ITunerDevice Source => source;
 
     public long Overflows => source.Overflows;
 
@@ -268,6 +270,45 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         card.Dispose();
     }
 
+    public void Retuned(HeadHold next)
+    {
+        IDescrambler? spent = null;
+        Task<IDescrambler?>? unanswered;
+
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+
+            if (descrambler is { } card)
+            {
+                IDescrambler? afresh = card.Afresh(next);
+                spent = afresh is null ? card : null;
+                descrambler = afresh;
+            }
+
+            unanswered = asking;
+            asking = null;
+            hold = next;
+            asksAgainAt = time.GetUtcNow();
+            stillToHand = [];
+            CarriesEveryProgramme = true;
+            firstReadableReported = false;
+            scrambledReads = 0;
+            opened = Stopwatch.GetTimestamp();
+        }
+
+        LetGoOnceAnswered(unanswered);
+        spent?.Dispose();
+    }
+
+    private static void LetGoOnceAnswered(Task<IDescrambler?>? unanswered) =>
+        unanswered?.ContinueWith(
+            static answered => answered.Result?.Dispose(),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
     public void Dispose()
     {
         IDescrambler? card;
@@ -282,12 +323,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
             asking = null;
         }
 
-        unanswered?.ContinueWith(
-            static answered => answered.Result?.Dispose(),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
+        LetGoOnceAnswered(unanswered);
 
         try
         {

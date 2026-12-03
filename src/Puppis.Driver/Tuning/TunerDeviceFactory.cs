@@ -24,6 +24,13 @@ public interface ITunerDevice : IDisposable
     byte[] Read(int count, CancellationToken cancellationToken);
 }
 
+public interface IRetunableTunerDevice : ITunerDevice
+{
+    void Retune(DvbChannel channel, TunerOpening opening, CancellationToken stopping);
+}
+
+public sealed class TunerNotRetunedException(string message, Exception? cause = null) : Exception(message, cause);
+
 public interface ITunerDeviceFactory
 {
     ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold);
@@ -44,6 +51,16 @@ public interface ITunerDeviceFactory
         SessionPurpose? purpose,
         CancellationToken stopping
     ) => Create(device, tuning, tune, hold, purpose);
+
+    ITunerDevice Retune(
+        ITunerDevice held,
+        DeviceSettings device,
+        TuningRequest tuning,
+        TuneParams? tune,
+        HeadHold hold,
+        SessionPurpose? purpose,
+        CancellationToken stopping
+    ) => throw new TunerNotRetunedException($"devices['{device.Id}']: these tuners are opened afresh for every channel.");
 }
 
 public interface ITunerDeviceCheck
@@ -183,6 +200,58 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
             TunerBackend.Usb => OpenUsb(device, tuning, tune, hold, purpose, stopping),
             _ => throw BackendNeverEstablished(),
         };
+    }
+
+    public ITunerDevice Retune(
+        ITunerDevice held,
+        DeviceSettings device,
+        TuningRequest tuning,
+        TuneParams? tune,
+        HeadHold hold,
+        SessionPurpose? purpose,
+        CancellationToken stopping
+    )
+    {
+        stopping.ThrowIfCancellationRequested();
+        var through = held as DescramblingTunerDevice;
+
+        if ((through?.Source ?? held) is not IRetunableTunerDevice retunable)
+        {
+            throw new TunerNotRetunedException($"devices['{device.Id}']: this tuner is opened afresh for every channel.");
+        }
+
+        DvbChannel channel = DvbTuneRequest.Resolve(tune, tuning);
+        var opening = new TunerOpening(device.Id ?? device.DevicePath ?? string.Empty, device.Kind, channel, purpose);
+
+        if (backend is TunerBackend.Usb)
+        {
+            RequireTheDeclaredKind(device, channel);
+        }
+
+        if (backend is TunerBackend.Dvb)
+        {
+            RetuneOrSayWhyNot(retunable, channel, opening, stopping);
+        }
+        else
+        {
+            retunable.Retune(channel, opening, stopping);
+        }
+
+        through?.Retuned(hold);
+
+        return held;
+    }
+
+    private static void RetuneOrSayWhyNot(IRetunableTunerDevice retunable, DvbChannel channel, TunerOpening opening, CancellationToken stopping)
+    {
+        try
+        {
+            retunable.Retune(channel, opening, stopping);
+        }
+        catch (Exception failed) when (failed is not (OperationCanceledException or OutOfMemoryException))
+        {
+            throw new TunerNotRetunedException($"{opening.On("DVB")}: tuning again on the open device failed, so it is opened afresh.", failed);
+        }
     }
 
     public IReceptionProbe Tune(DeviceSettings device, TuneParams tune, CancellationToken cancellationToken)

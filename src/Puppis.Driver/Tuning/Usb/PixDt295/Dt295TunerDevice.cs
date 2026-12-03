@@ -8,7 +8,7 @@ using Puppis.Driver.Tuning.Usb.Bridge;
 
 namespace Puppis.Driver.Tuning.Usb.PixDt295;
 
-public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
+public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySource
 {
     public static readonly UsbModel Model = new(0x06B8, 0x103B);
 
@@ -19,13 +19,14 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
     private const string Hardware = "PIX-DT295";
 
     private readonly Dt295Bridge bridge;
-    private readonly Dt295Stream stream;
     private readonly DevicePacing pacing;
     private readonly TimeSpan bytePatience;
-    private readonly string channel;
     private readonly Action<Dt295Bridge>? keep;
     private readonly ILogger? logger;
     private readonly Lock gate = new();
+    private Dt295Stream stream;
+    private string channel;
+    private long lossesBefore;
     private bool closed;
     private bool faulted;
     private Action<SignalQuality>? summary;
@@ -49,7 +50,7 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
         this.keep = keep;
     }
 
-    public long Overflows => stream.Losses;
+    public long Overflows => lossesBefore + stream.Losses;
 
     public ISignalQualitySource? Quality => this;
 
@@ -137,6 +138,56 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
         bridge.Count(stages);
 
         return stages;
+    }
+
+    public void Retune(DvbChannel next, TunerOpening opening, CancellationToken stopping)
+    {
+        StageTimes marked = Counting(bridge, pacing);
+        string what = opening.On(Hardware);
+
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+        }
+
+        try
+        {
+            stopping.ThrowIfCancellationRequested();
+            long losses = stream.Losses;
+
+            if (!bridge.StopStream())
+            {
+                throw DvbFailure.Refused($"{bridge.Path}: the stream from {channel} could not be stopped, so the tuner is not tuned again.");
+            }
+
+            marked.Mark("stream stopped");
+            lossesBefore += losses;
+            Tune(bridge, next, marked, bridge.ReadyingTheStream(marked), stopping);
+            bridge.Frontend.AwaitErrorFreePackets(marked);
+            stopping.ThrowIfCancellationRequested();
+            stream = bridge.StartStream(marked);
+            channel = Describe(next);
+            logger?.LogInformation("{Opening}: tuned again on the open tuner and streaming in {Stages}.", what, marked);
+        }
+        catch (DvbDeviceException failed) when (failed.Failure is TuningFailure.NoLock)
+        {
+            logger?.LogInformation("{Opening}: gave up tuning again without a lock after {Stages}.", what, marked);
+
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            logger?.LogInformation("{Opening}: stopped tuning again after {Stages}, as nobody waits for it any more.", what, marked);
+
+            throw;
+        }
+        catch
+        {
+            logger?.LogInformation("{Opening}: gave up tuning again after {Stages}.", what, marked);
+            Volatile.Write(ref faulted, true);
+
+            throw;
+        }
     }
 
     internal static void LetGo(Dt295Bridge bridge, Action<Dt295Bridge>? keep, bool faulted, ILogger? logger)

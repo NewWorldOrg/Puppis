@@ -38,6 +38,11 @@ public sealed class ReceptionOrderTests
             { "three candidates: kept open and still before busy before hung", "a 20/20 20.0 free busy; b 20/20 21.0 free hung; c 20/20 19.5 ready still", "c a b" },
             { "those that may be hung are ordered among themselves", "a 10/20 - free hung; b 20/20 - free hung; c 0/20 - free still", "c b a" },
             { "one without a carrier to noise stays beside the best", "a 20/20 20.0 free still; b 20/20 - ready still; c 20/20 23.0 free still", "b c a" },
+            { "the tuner the replaced session left comes first among those that receive the same", "a 20/20 20.0 free still; b 20/20 21.0 ready still; c 20/20 20.5 retune still", "c b a" },
+            { "the tuner the replaced session left comes first when nothing has been measured", "a - - ready still; b - - free still; c - - retune still", "c a b" },
+            { "the tuner the replaced session left comes first under two decibels apart", "a 20/20 21.9 free still; b 20/20 20.0 retune still", "b a" },
+            { "the tuner the replaced session left does not come before one two decibels better", "a 20/20 22.0 free still; b 20/20 20.0 retune still", "a b" },
+            { "the tuner the replaced session left does not come before a higher lock ratio", "a 20/20 - free still; b 19/20 - retune still", "a b" },
         };
 
     [Theory]
@@ -69,8 +74,9 @@ public sealed class ReceptionOrderTests
             parts[4] is "still",
             parts[3] is "ready",
             Standing(parts[1], parts[2]),
-            parts[3] is "held",
-            parts[4] is "hung"
+            parts[3] is "held" or "retune",
+            parts[4] is "hung",
+            parts[3] is "retune"
         );
     }
 

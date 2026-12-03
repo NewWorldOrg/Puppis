@@ -104,7 +104,7 @@ public sealed class LiveSupplyTests
         ];
 
         Assert.Equal(
-            ["DeviceId", "EndsAt", "OutputRoot", "Purpose", "RecordingId", "SessionId", "Tune", "Tuning"],
+            ["DeviceId", "EndsAt", "OutputRoot", "Purpose", "RecordingId", "ReplacesSessionId", "SessionId", "Tune", "Tuning"],
             asked);
     }
 
