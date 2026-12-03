@@ -190,7 +190,8 @@ invariant, not every way, and its self-check states what walks past it.
   tuner nobody is on can be had. A tuner somebody is on is
   never taken or moved for the sake of reception, and a poor record never refuses
   a request. A live request that names the live session it replaces stops that
-  session first. When nothing else was on its tuner, that tuner comes before the
+  session first, or finds the tuner it left when it has already stopped. When
+  nothing else was on its tuner, that tuner comes before the
   other tuners nobody is on unless one of them locks more often on the new channel
   or receives it 2 dB better, and it is tuned to the new channel without being
   closed: the session and its reader are new, and the descrambler keeps the card

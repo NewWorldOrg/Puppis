@@ -444,12 +444,12 @@ public sealed class TunerSessionManager(
         if (!sessions.TryGetValue(replaced, out TunerSession? session))
         {
             logger.LogInformation(
-                "Session {SessionId} replaces {Replaced}, which is not running, so the tuner is chosen as for any other session.",
+                "Session {SessionId} replaces {Replaced}, which is not running, so only a tuner it left open with nobody on it is tuned again.",
                 request.SessionId.Value,
                 replaced.Value
             );
 
-            return null;
+            return replaced;
         }
 
         if (session.Purpose is not SessionPurpose.Live)

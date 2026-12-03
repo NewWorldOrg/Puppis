@@ -82,6 +82,33 @@ public sealed class SessionReplacementTests : IDisposable
     }
 
     [Fact]
+    public async Task AReplacementOfASessionAlreadyStoppedRetunesTheTunerItLeftOpen()
+    {
+        TunerSession old = await Started(Live("old", 55));
+        Assert.Equal(SessionStopOutcome.Stopped, await manager.StopAsync(old.SessionId, "the viewer switched", CancellationToken.None).WaitAsync(Deadlock));
+
+        TunerSession replacement = await Started(Live("new", 57, replaces: "old"));
+
+        Assert.Equal("first", replacement.DeviceId);
+        Assert.Equal(1, factory.Opens);
+        Assert.Equal(["first 57"], factory.Retunes);
+    }
+
+    [Fact]
+    public async Task AReplacementOfAStoppedSessionWhoseTunerWasTakenSinceIsServedAsAnyOther()
+    {
+        TunerSession old = await Started(Live("old", 55));
+        await manager.StopAsync(old.SessionId, "the viewer switched", CancellationToken.None).WaitAsync(Deadlock);
+        TunerSession other = await Started(Live("other", 56) with { DeviceId = "first" });
+
+        TunerSession replacement = await Started(Live("new", 57, replaces: "old"));
+
+        Assert.Equal("first", other.DeviceId);
+        Assert.Equal("second", replacement.DeviceId);
+        Assert.Empty(factory.Retunes);
+    }
+
+    [Fact]
     public async Task AReplacementWhileSomeoneElseWatchesTheSameChannelStopsOnlyTheReplacedSessionAndTakesAnotherTuner()
     {
         TunerSession old = await Started(Live("old", 55));
