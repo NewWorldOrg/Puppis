@@ -105,6 +105,8 @@ public sealed record StartSessionRequest
 
     public string? RecordingId { get; init; }
 
+    public SessionId? ReplacesSessionId { get; init; }
+
     public IReadOnlyList<string> Validate(DateTimeOffset now)
     {
         var problems = new List<string>();
@@ -128,6 +130,7 @@ public sealed record StartSessionRequest
 
         problems.AddRange(OutputRootProblems());
         problems.AddRange(RecordingIdProblems());
+        problems.AddRange(ReplacementProblems());
 
         if (Tuning is null)
         {
@@ -254,6 +257,26 @@ public sealed record StartSessionRequest
         return WireName.IsUsable(RecordingId)
             ? []
             : [$"recordingId: expected {WireName.Description}; got '{RecordingId}'."];
+    }
+
+    private IReadOnlyList<string> ReplacementProblems()
+    {
+        if (ReplacesSessionId is not { } replaced)
+        {
+            return [];
+        }
+
+        if (replaced.IsUnset)
+        {
+            return [$"replacesSessionId: expected 1 to {SessionId.MaxLength} characters of A-Z, a-z, 0-9 or '-'."];
+        }
+
+        if (Purpose is not SessionPurpose.Live)
+        {
+            return ["replacesSessionId: only a live session replaces another."];
+        }
+
+        return replaced == SessionId ? ["replacesSessionId: a session cannot replace itself."] : [];
     }
 }
 

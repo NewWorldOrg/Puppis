@@ -46,6 +46,8 @@ public static class DriverCapabilities
 
     public const string CardReaderStatus = "cardReaderStatus";
 
+    public const string SessionReplacement = "sessionReplacement";
+
     public const string SignalQualityMetricPrefix = "signalQuality.";
 
     public const string SessionPurposePrefix = "sessionPurpose.";
