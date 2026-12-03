@@ -79,7 +79,8 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         TimeSpan bytePatience,
         ILogger? logger = null,
         CechZd1Standby? standby = null,
-        TunerOpening? opening = null
+        TunerOpening? opening = null,
+        CancellationToken stopping = default
     )
     {
         Recognise(host, path);
@@ -89,7 +90,7 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         {
             try
             {
-                return WakeAndTune(kept, hertz, pacing, bytePatience, logger, standby, what);
+                return WakeAndTune(kept, hertz, pacing, bytePatience, logger, standby, what, stopping);
             }
             catch (DvbDeviceException fault)
             {
@@ -101,7 +102,9 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
             }
         }
 
-        return StartAndTune(host, path, hertz, pacing, bytePatience, logger, standby, what);
+        stopping.ThrowIfCancellationRequested();
+
+        return StartAndTune(host, path, hertz, pacing, bytePatience, logger, standby, what, stopping);
     }
 
     public static void OpenAndClose(IUsbHost host, string path, CechZd1Standby? standby = null)
@@ -126,7 +129,8 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         TimeSpan bytePatience,
         ILogger? logger,
         CechZd1Standby? standby,
-        string what
+        string what,
+        CancellationToken stopping
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -135,6 +139,7 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
 
         try
         {
+            stopping.ThrowIfCancellationRequested();
             var memory = new BridgeMemory(usb);
             var stages = new OpeningStages(started, memory);
             BridgeStartup.Start(memory, pacing);
@@ -145,9 +150,9 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
             stages.Mark("frontend");
             var kept = new CechZd1Standby.KeptTuner(path, usb, memory, frontend, new TransportCapture(memory));
 
-            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "started", what);
+            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "started", what, stopping);
         }
-        catch
+        catch (Exception failed) when (failed is not OperationCanceledException || frontend is null)
         {
             Quietly(() => frontend?.Sleep());
             Quietly(() => frontend?.Demodulator.LedGreen());
@@ -164,16 +169,17 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         TimeSpan bytePatience,
         ILogger? logger,
         CechZd1Standby standby,
-        string what
+        string what,
+        CancellationToken stopping
     )
     {
         var stages = new OpeningStages(Stopwatch.GetTimestamp(), kept.Memory);
 
         try
         {
-            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "woken", what);
+            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "woken", what, stopping);
         }
-        catch
+        catch (Exception failed) when (failed is not OperationCanceledException)
         {
             Quietly(kept.Frontend.Sleep);
             Quietly(() => kept.Frontend.Demodulator.LedGreen());
@@ -192,9 +198,11 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         CechZd1Standby? standby,
         OpeningStages stages,
         string how,
-        string what
+        string what,
+        CancellationToken stopping
     )
     {
+        StopIfNobodyWaits(kept, standby, stopping, what, prepared: false);
         kept.Capture.Prepare();
         stages.Mark("capture");
         var tune = new StageTimes(kept.Frontend.Pacing.Clock);
@@ -210,6 +218,7 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         }
 
         stages.Mark("tune");
+        StopIfNobodyWaits(kept, standby, stopping, what, prepared: true);
         IUsbBulkReader reader = kept.Usb.ReadBulk(
             TransportCapture.Endpoint,
             TransportCapture.TransferBytes,
@@ -225,6 +234,31 @@ public sealed class CechZd1TunerDevice : ITunerDevice, ISignalQualitySource
         logger?.LogInformation("{Opening}: the tune of the {How} tuner took {Stages}.", what, how, tune);
 
         return device;
+    }
+
+    private static void StopIfNobodyWaits(
+        CechZd1Standby.KeptTuner kept,
+        CechZd1Standby? standby,
+        CancellationToken stopping,
+        string what,
+        bool prepared
+    )
+    {
+        if (!stopping.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (prepared && !Quietly(kept.Capture.Stop))
+        {
+            kept.Usb.Dispose();
+        }
+        else
+        {
+            Rest(kept, standby);
+        }
+
+        throw new OperationCanceledException($"{what}: stopped, as nobody waits for it any more.", stopping);
     }
 
     private static SearchOutcome TuneOrSayWhy(

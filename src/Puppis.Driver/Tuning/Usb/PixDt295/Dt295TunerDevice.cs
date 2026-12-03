@@ -88,7 +88,8 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
         ILogger? logger,
         Action<Dt295Bridge>? keep,
         StageTimes? stages = null,
-        TunerOpening? opening = null
+        TunerOpening? opening = null,
+        CancellationToken stopping = default
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -97,8 +98,10 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
 
         try
         {
-            Tune(bridge, channel, marked, bridge.ReadyingTheStream(marked));
+            stopping.ThrowIfCancellationRequested();
+            Tune(bridge, channel, marked, bridge.ReadyingTheStream(marked), stopping);
             bridge.Frontend.AwaitErrorFreePackets(marked);
+            stopping.ThrowIfCancellationRequested();
             Dt295Stream stream = bridge.StartStream(marked);
             var device = new Dt295TunerDevice(bridge, stream, pacing, bytePatience, Describe(channel), keep, logger);
             device.SayItOpened(Stopwatch.GetElapsedTime(started), marked, what);
@@ -108,6 +111,13 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
         catch (DvbDeviceException failed) when (failed.Failure is TuningFailure.NoLock)
         {
             logger?.LogInformation("{Opening}: gave up without a lock after {Stages}.", what, marked);
+            LetGo(bridge, keep, faulted: false, logger);
+
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            logger?.LogInformation("{Opening}: stopped after {Stages}, as nobody waits for it any more.", what, marked);
             LetGo(bridge, keep, faulted: false, logger);
 
             throw;
@@ -157,7 +167,13 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
         }
     }
 
-    internal static void Tune(Dt295Bridge bridge, DvbChannel channel, StageTimes? stages = null, TuneWaits? waits = null)
+    internal static void Tune(
+        Dt295Bridge bridge,
+        DvbChannel channel,
+        StageTimes? stages = null,
+        TuneWaits? waits = null,
+        CancellationToken stopping = default
+    )
     {
         Dt295Frontend frontend = bridge.Frontend;
         bool locked = channel switch
@@ -165,19 +181,22 @@ public sealed class Dt295TunerDevice : ITunerDevice, ISignalQualitySource
             TerrestrialChannel terrestrial => frontend.TuneTerrestrial(
                 DvbFrequency.TerrestrialHertz(terrestrial.PhysicalChannel),
                 stages,
-                waits
+                waits,
+                stopping
             ),
             BroadcastSatelliteChannel broadcast => frontend.TuneSatellite(
                 DvbFrequency.BroadcastSatelliteKilohertz(broadcast.Slot),
                 broadcast.TransportStreamId,
                 bridge.Path,
-                stages
+                stages,
+                stopping
             ),
             CommunicationSatelliteChannel communication => frontend.TuneSatellite(
                 DvbFrequency.CommunicationSatelliteKilohertz(communication.Slot),
                 null,
                 bridge.Path,
-                stages
+                stages,
+                stopping
             ),
             _ => throw DvbFailure.Refused($"{bridge.Path}: {channel} is not a channel this tuner receives."),
         };

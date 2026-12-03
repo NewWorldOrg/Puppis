@@ -181,9 +181,11 @@ invariant, not every way, and its self-check states what walks past it.
   then a tuner the driver keeps open, then the order of the configuration. Only a
   tuner whose operation has been in flight for more than three seconds comes after
   the rest whatever its record, because it may be hung. An open every request has
-  left is a tuner nobody is on with an operation in flight: a request for the same
-  channel takes the open over, and one for another channel takes the tuner and
-  opens it afresh once that open has landed. Only a viewer weighs such a tuner
+  left is told to stop at the next step the device can stop at, and until it has
+  landed it is a tuner nobody is on with an operation in flight: no request takes
+  the open over, and a request for any channel takes the tuner and opens it afresh
+  once that open has landed. An open stopped this way holds no channel back, so
+  the tuner it leaves is free at once. Only a viewer weighs such a tuner
   against the rest by its record; any other purpose takes it only when no other
   tuner nobody is on can be had. A tuner somebody is on is
   never taken or moved for the sake of reception, and a poor record never refuses

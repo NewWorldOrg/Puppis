@@ -854,7 +854,8 @@ public sealed class TunerSessionManager(
                 request.Tuning,
                 request.Tune,
                 HeadHolds.For(request.Purpose, request.Tuning, request.Tune, tables),
-                request.Purpose
+                request.Purpose,
+                ticket.Stopping
             );
         }
         catch (Exception error)

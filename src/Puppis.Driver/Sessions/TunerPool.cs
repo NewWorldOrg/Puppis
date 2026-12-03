@@ -95,7 +95,8 @@ public sealed record OpenTicket(
     Task<TunerRefusal?> Outcome,
     bool Starts,
     bool Tunes,
-    DateTimeOffset Since
+    DateTimeOffset Since,
+    CancellationToken Stopping = default
 );
 
 public sealed record TunerFault(string Detail, string? Title, DeviceFaultKind Kind);
@@ -166,6 +167,10 @@ public sealed class TunerPool(
         public bool CloseOnLanding { get; set; }
 
         public bool Expired { get; set; }
+
+        public bool Abandoned { get; set; }
+
+        public CancellationTokenSource? Stopping { get; set; }
 
         public TaskCompletionSource Ready { get; set; } = Unset();
 
@@ -463,7 +468,7 @@ public sealed class TunerPool(
 
             if (occupancy.Sinks.Count is 0)
             {
-                if (occupancy.Expired)
+                if (occupancy.Expired || occupancy.Abandoned)
                 {
                     continue;
                 }
@@ -1121,13 +1126,15 @@ public sealed class TunerPool(
             }
 
             var opening = new TaskCompletionSource<TunerRefusal?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stopping = new CancellationTokenSource();
             SomethingStartsOn(entry);
             occupancy.Opening = opening;
             occupancy.OpeningSince = now;
             occupancy.InFlight = true;
+            occupancy.Stopping = stopping;
             entry.InFlight++;
 
-            return new OpenTicket(deviceId, occupancy, opening.Task, Starts: true, Tunes: true, now);
+            return new OpenTicket(deviceId, occupancy, opening.Task, Starts: true, Tunes: true, now, stopping.Token);
         }
     }
 
@@ -1187,7 +1194,11 @@ public sealed class TunerPool(
 
             Landed(entry, occupancy);
 
-            if (ReferenceEquals(entry.Current, occupancy) && entry.State is TunerAllocationState.Tuning)
+            if (ReferenceEquals(entry.Current, occupancy) && entry.State is TunerAllocationState.Tuning && WasStopped(occupancy, cause))
+            {
+                AfterSomeoneLeft(entry, occupancy, after, closing: true);
+            }
+            else if (ReferenceEquals(entry.Current, occupancy) && entry.State is TunerAllocationState.Tuning)
             {
                 FailTheOpening(entry, occupancy, cause, refusal, after);
             }
@@ -1228,6 +1239,9 @@ public sealed class TunerPool(
 
         Run(after);
     }
+
+    private static bool WasStopped(Occupancy occupancy, Exception cause) =>
+        occupancy is { Abandoned: true, Sinks.Count: 0 } && cause is OperationCanceledException;
 
     private static void Landed(Entry entry, Occupancy occupancy)
     {
@@ -1589,6 +1603,11 @@ public sealed class TunerPool(
             occupancy.CloseOnLanding |= closing && occupancy.Sinks.Count is 0;
             Move(entry, TunerAllocationEvent.Released);
 
+            if (occupancy is { CloseOnLanding: true, Sinks.Count: 0 })
+            {
+                StopTheOpen(occupancy, after);
+            }
+
             return;
         }
 
@@ -1629,6 +1648,17 @@ public sealed class TunerPool(
             Drop(entry, occupancy.Device, after);
             entry.Current = null;
         }
+    }
+
+    private static void StopTheOpen(Occupancy occupancy, List<Action> after)
+    {
+        if (occupancy.Abandoned || occupancy.Stopping is not { } stopping)
+        {
+            return;
+        }
+
+        occupancy.Abandoned = true;
+        after.Add(stopping.Cancel);
     }
 
     private void SettleTheHandover(Entry entry, List<Action> after)
