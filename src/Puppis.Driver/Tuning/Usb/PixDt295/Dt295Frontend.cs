@@ -77,11 +77,16 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
 
     public static ushort TerrestrialDivider(long hertz) => (ushort)(hertz * 64 / 1_000_000);
 
-    public bool TuneTerrestrial(long hertz, StageTimes? stages = null, TuneWaits? waits = null)
+    public bool TuneTerrestrial(
+        long hertz,
+        StageTimes? stages = null,
+        TuneWaits? waits = null,
+        CancellationToken stopping = default
+    )
     {
         try
         {
-            return TuneTheTerrestrialSide(hertz, stages, waits);
+            return TuneTheTerrestrialSide(hertz, stages, waits, stopping);
         }
         catch
         {
@@ -91,7 +96,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
         }
     }
 
-    private bool TuneTheTerrestrialSide(long hertz, StageTimes? stages, TuneWaits? waits)
+    private bool TuneTheTerrestrialSide(long hertz, StageTimes? stages, TuneWaits? waits, CancellationToken stopping)
     {
         if (Tuned is Dt295Side.Satellite)
         {
@@ -148,6 +153,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
             BetweenTerrestrialLooks,
             TerrestrialLocked,
             out int looks,
+            stopping,
             waits?.BeforeTheFirstLook
         );
         stages?.Mark("lock", $"{looks} looks");
@@ -177,7 +183,13 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
         stages?.Mark("error-free packets", errorFree ? $"{looks} looks" : $"{looks} looks, errors still flagged");
     }
 
-    public bool TuneSatellite(long kilohertz, int? transportStreamId, string path, StageTimes? stages = null)
+    public bool TuneSatellite(
+        long kilohertz,
+        int? transportStreamId,
+        string path,
+        StageTimes? stages = null,
+        CancellationToken stopping = default
+    )
     {
         if (Tuned is Dt295Side.Terrestrial)
         {
@@ -236,7 +248,8 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
                 SatelliteLockPatience,
                 BetweenSatelliteLooks,
                 () => SatelliteLock(chips.ReadS(SatelliteStatus, 1)[0]),
-                out int looks
+                out int looks,
+                stopping
             );
             stages?.Mark("lock", $"{looks} looks");
 
@@ -254,7 +267,8 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
             SatelliteLockPatience - pacing.Since(started),
             BetweenSatelliteLooks,
             () => SatelliteLockedOn(wanted),
-            out int looksAtTheStream
+            out int looksAtTheStream,
+            stopping
         );
         stages?.Mark("transport stream lock", $"{looksAtTheStream} looks");
 
@@ -367,6 +381,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
         TimeSpan betweenLooks,
         Func<bool> locked,
         out int looks,
+        CancellationToken stopping,
         Action? beforeTheFirstLook = null
     )
     {
@@ -377,6 +392,7 @@ public sealed class Dt295Frontend(Dt295Chips chips, DevicePacing pacing)
 
         while (true)
         {
+            stopping.ThrowIfCancellationRequested();
             looks++;
 
             if (locked())

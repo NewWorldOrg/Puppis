@@ -255,7 +255,7 @@ public sealed class TunerOpeningTests : IDisposable
     }
 
     [Fact]
-    public async Task ARequestForTheSameChannelTakesOverAnOpenNobodyIsWaitingForAnyMore()
+    public async Task ARequestForTheSameChannelOpensTheTunerAfreshOnceTheOpenNobodyWaitsForHasLanded()
     {
         var factory = new GatedFactory();
         TunerSessionManager manager = Manager(factory);
@@ -269,11 +269,14 @@ public sealed class TunerOpeningTests : IDisposable
         Task<SessionStart> again = manager.BeginAsync(Request("again", SessionPurpose.Live));
 
         Assert.Equal([SessionId.Parse("again")], Assert.Single(manager.Allocations()).Sinks);
+        Assert.False(again.IsCompleted);
 
+        factory.Open();
+        factory.AwaitOpening();
         factory.Open();
         TunerSession taken = await StartedAsync(again);
 
-        Assert.Equal(1, factory.Opens);
+        Assert.Equal(2, factory.Opens);
 
         await StopAsync(taken);
     }

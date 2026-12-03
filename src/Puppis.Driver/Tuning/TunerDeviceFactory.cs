@@ -35,6 +35,15 @@ public interface ITunerDeviceFactory
         HeadHold hold,
         SessionPurpose? purpose
     ) => Create(device, tuning, tune, hold);
+
+    ITunerDevice Create(
+        DeviceSettings device,
+        TuningRequest tuning,
+        TuneParams? tune,
+        HeadHold hold,
+        SessionPurpose? purpose,
+        CancellationToken stopping
+    ) => Create(device, tuning, tune, hold, purpose);
 }
 
 public interface ITunerDeviceCheck
@@ -154,14 +163,27 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         TuneParams? tune,
         HeadHold hold,
         SessionPurpose? purpose
-    ) =>
-        backend switch
+    ) => Create(device, tuning, tune, hold, purpose, CancellationToken.None);
+
+    public ITunerDevice Create(
+        DeviceSettings device,
+        TuningRequest tuning,
+        TuneParams? tune,
+        HeadHold hold,
+        SessionPurpose? purpose,
+        CancellationToken stopping
+    )
+    {
+        stopping.ThrowIfCancellationRequested();
+
+        return backend switch
         {
             TunerBackend.Fake => Synthetic(tune?.ToLegacyRequest() ?? tuning),
-            TunerBackend.Dvb => OpenDvb(device, tuning, tune, hold, purpose),
-            TunerBackend.Usb => OpenUsb(device, tuning, tune, hold, purpose),
+            TunerBackend.Dvb => OpenDvb(device, tuning, tune, hold, purpose, stopping),
+            TunerBackend.Usb => OpenUsb(device, tuning, tune, hold, purpose, stopping),
             _ => throw BackendNeverEstablished(),
         };
+    }
 
     public IReceptionProbe Tune(DeviceSettings device, TuneParams tune, CancellationToken cancellationToken)
     {
@@ -383,14 +405,15 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         TuningRequest tuning,
         TuneParams? tune,
         HeadHold hold,
-        SessionPurpose? purpose
+        SessionPurpose? purpose,
+        CancellationToken stopping
     )
     {
         string path = UsbPathOf(device);
 
         return usbHost.Value.ModelAt(path) == Dt295TunerDevice.Model
-            ? OpenDt295(device, path, DvbTuneRequest.Resolve(tune, tuning), hold, purpose)
-            : OpenCechZd1(device, path, tuning, tune, hold, purpose);
+            ? OpenDt295(device, path, DvbTuneRequest.Resolve(tune, tuning), hold, purpose, stopping)
+            : OpenCechZd1(device, path, tuning, tune, hold, purpose, stopping);
     }
 
     private void CheckDt295(DeviceSettings device, string path)
@@ -421,7 +444,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         string path,
         DvbChannel channel,
         HeadHold hold,
-        SessionPurpose? purpose
+        SessionPurpose? purpose,
+        CancellationToken stopping
     )
     {
         RequireTheDeclaredKind(device, channel);
@@ -443,7 +467,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                 logger,
                 rested => keeper.Keep(deviceId, rested),
                 stages,
-                new TunerOpening(deviceId, device.Kind, channel, purpose)
+                new TunerOpening(deviceId, device.Kind, channel, purpose),
+                stopping
             );
 
         if (descramblers.Unscrambles && descramblers is not SlotCards)
@@ -506,7 +531,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         TuningRequest tuning,
         TuneParams? tune,
         HeadHold hold,
-        SessionPurpose? purpose
+        SessionPurpose? purpose,
+        CancellationToken stopping
     )
     {
         if (DvbTuneRequest.Resolve(tune, tuning) is not TerrestrialChannel channel)
@@ -526,7 +552,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                     settings.BytePatience,
                     logger,
                     StandbyFor(device, path),
-                    new TunerOpening(device.Id ?? path, device.Kind, channel, purpose)
+                    new TunerOpening(device.Id ?? path, device.Kind, channel, purpose),
+                    stopping
                 ),
             hold,
             Shared,
@@ -585,7 +612,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         TuningRequest tuning,
         TuneParams? tune,
         HeadHold hold,
-        SessionPurpose? purpose
+        SessionPurpose? purpose,
+        CancellationToken stopping
     )
     {
         DvbDevicePaths paths = PathsOf(device);
@@ -602,7 +630,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                     channel,
                     LnbPower.For(device.Kind, device.LnbPower),
                     settings with { ReadsFromTheLock = HeadHolds.ReadsFromTheLock(hold) },
-                    CancellationToken.None,
+                    stopping,
                     logger,
                     new TunerOpening(device.Id ?? paths.Frontend, device.Kind, channel, purpose)
                 );
