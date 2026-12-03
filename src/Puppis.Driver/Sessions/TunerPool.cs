@@ -42,6 +42,8 @@ public sealed record PoolRequest(
     public TunerKind Serves { get; init; } = TunerKind.Unspecified;
 
     public TunerKind Kind => Serves is TunerKind.Unspecified ? Tuning.Kind : Serves;
+
+    public SessionId? Replacing { get; init; }
 }
 
 public sealed record PoolGrant(
@@ -96,7 +98,8 @@ public sealed record OpenTicket(
     bool Starts,
     bool Tunes,
     DateTimeOffset Since,
-    CancellationToken Stopping = default
+    CancellationToken Stopping = default,
+    ITunerDevice? Retuning = null
 );
 
 public sealed record TunerFault(string Detail, string? Title, DeviceFaultKind Kind);
@@ -155,6 +158,8 @@ public sealed class TunerPool(
         public List<Sink> Sinks { get; } = [];
 
         public ITunerDevice? Device { get; set; }
+
+        public bool NeedsRetune { get; set; }
 
         public bool Established { get; set; }
 
@@ -534,7 +539,7 @@ public sealed class TunerPool(
             PoolVerdict.Granted,
             entry.DeviceId,
             request.SessionId,
-            NeedsTuning: occupancy.Device is null,
+            NeedsTuning: occupancy.Device is null || occupancy.NeedsRetune,
             [],
             $"The tuner '{entry.DeviceId}' is being opened on {request.Tuning} for nobody any more, so '{request.SessionId}' takes the opening over."
         );
@@ -596,7 +601,8 @@ public sealed class TunerPool(
                     entry.State is not TunerAllocationState.Ready && keptOpen?.Invoke(entry.DeviceId) is true,
                     reception?.Invoke(entry.DeviceId, request.Tuning) ?? ReceptionStanding.Unmeasured,
                     entry.State is TunerAllocationState.Ready,
-                    MayBeHung(entry)
+                    MayBeHung(entry),
+                    MayBeRetunedFor(entry, request)
                 )),
         ];
 
@@ -605,6 +611,7 @@ public sealed class TunerPool(
             Entry entry = entries[candidate.DeviceId];
             PoolGrant? grant = entry.State switch
             {
+                TunerAllocationState.Ready when candidate.Retunes => TakeTheTunerToRetune(entry, request),
                 TunerAllocationState.Ready => TakeATunerNobodyIsOn(entry, request, after),
                 TunerAllocationState.Tuning => TakeAnOpeningEveryoneLeft(entry, request, after),
                 _ => TakeAFreeTuner(entry, request, after),
@@ -621,6 +628,34 @@ public sealed class TunerPool(
         }
 
         return null;
+    }
+
+    private static bool MayBeRetunedFor(Entry entry, PoolRequest request) =>
+        request.Replacing is { } replaced
+        && entry.State is TunerAllocationState.Ready
+        && entry.Current is { Device: not null, Sinks.Count: 0 } left
+        && left.Holder == replaced
+        && left.Tuning != request.Tuning;
+
+    private PoolGrant? TakeTheTunerToRetune(Entry entry, PoolRequest request)
+    {
+        if (entry.Current is not { Device: { } held } left || !Move(entry, TunerAllocationEvent.Retune))
+        {
+            return null;
+        }
+
+        entry.Current = new Occupancy(request.Tuning, request.SessionId) { Device = held, NeedsRetune = true };
+        Attach(entry, entry.Current, request);
+
+        return new PoolGrant(
+            PoolVerdict.Granted,
+            entry.DeviceId,
+            request.SessionId,
+            NeedsTuning: true,
+            [],
+            $"The tuner '{entry.DeviceId}' was left on {left.Tuning} by '{left.Holder}', which '{request.SessionId}' replaces, so it is tuned to {request.Tuning} without being closed.",
+            Clearing: ClearedOnce(entry.Quiet)
+        );
     }
 
     private static bool IsIdleFor(Entry entry, PoolRequest request) =>
@@ -1115,6 +1150,14 @@ public sealed class TunerPool(
 
             DateTimeOffset now = timeProvider.GetUtcNow();
 
+            if (occupancy is { NeedsRetune: true, Device: { } held })
+            {
+                occupancy.Device = null;
+                occupancy.NeedsRetune = false;
+
+                return Launch(entry, occupancy, now, held);
+            }
+
             if (occupancy.Device is not null)
             {
                 return new OpenTicket(deviceId, occupancy, Task.FromResult<TunerRefusal?>(null), Starts: false, Tunes: false, now);
@@ -1125,17 +1168,22 @@ public sealed class TunerPool(
                 return new OpenTicket(deviceId, occupancy, underWay.Task, Starts: false, Tunes: true, occupancy.OpeningSince);
             }
 
-            var opening = new TaskCompletionSource<TunerRefusal?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var stopping = new CancellationTokenSource();
-            SomethingStartsOn(entry);
-            occupancy.Opening = opening;
-            occupancy.OpeningSince = now;
-            occupancy.InFlight = true;
-            occupancy.Stopping = stopping;
-            entry.InFlight++;
-
-            return new OpenTicket(deviceId, occupancy, opening.Task, Starts: true, Tunes: true, now, stopping.Token);
+            return Launch(entry, occupancy, now, null);
         }
+    }
+
+    private OpenTicket Launch(Entry entry, Occupancy occupancy, DateTimeOffset now, ITunerDevice? retuning)
+    {
+        var opening = new TaskCompletionSource<TunerRefusal?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopping = new CancellationTokenSource();
+        SomethingStartsOn(entry);
+        occupancy.Opening = opening;
+        occupancy.OpeningSince = now;
+        occupancy.InFlight = true;
+        occupancy.Stopping = stopping;
+        entry.InFlight++;
+
+        return new OpenTicket(entry.DeviceId, occupancy, opening.Task, Starts: true, Tunes: true, now, stopping.Token, retuning);
     }
 
     public void Opened(OpenTicket ticket, ITunerDevice device)
@@ -1394,7 +1442,7 @@ public sealed class TunerPool(
     {
         lock (gate)
         {
-            return entries.TryGetValue(deviceId, out Entry? entry) ? entry.Current?.Device : null;
+            return entries.TryGetValue(deviceId, out Entry? entry) && entry.Current is { NeedsRetune: false } current ? current.Device : null;
         }
     }
 
@@ -1632,7 +1680,7 @@ public sealed class TunerPool(
             return;
         }
 
-        if (occupancy.Device is not null && !closing)
+        if (occupancy is { Device: not null, NeedsRetune: false } && !closing)
         {
             if (Move(entry, TunerAllocationEvent.Emptied))
             {

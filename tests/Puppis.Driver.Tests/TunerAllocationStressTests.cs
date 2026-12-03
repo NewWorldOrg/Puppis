@@ -93,7 +93,7 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
         {
             await run.PlayAsync();
             output.WriteLine(
-                $"seed {seed}: {run.LeftMidOpen} requests left while their tuner was being opened, "
+                $"seed {seed}: {run.LeftMidOpen} requests left while their tuner was being opened, {run.Retuned} replacements were tuned on the tuner the replaced session left, "
                 + $"{run.MeasurementsInterrupted} measurements were interrupted and {run.MeasurementsFinished} ran to their end, "
                 + $"{run.Refusals.Count} requests were refused ({run.RefusalsByKind}) and {run.RefusedBecauseOfAMeasurement.Count} of them because of a measurement"
             );
@@ -211,6 +211,8 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
 
         public int LeftMidOpen => Volatile.Read(ref leftMidOpen);
 
+        public int Retuned => devices.Retuned;
+
         public long MeasurementsInterrupted => measurer.Interrupted;
 
         public long MeasurementsFinished => measurer.Finished;
@@ -279,6 +281,7 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
             await measurer.StartAsync(CancellationToken.None);
             await TheFirstMeasurementAsync();
             await LeaveMidOpenAsync();
+            await ReplaceAWatchedSessionAsync();
 
             Task[] workers = [.. Enumerable.Range(0, Workers).Select(worker => Task.Run(() => WorkAsync(worker)))];
 
@@ -333,6 +336,11 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
                 violations.Enqueue("no request left while its tuner was being opened");
             }
 
+            if (Retuned is 0)
+            {
+                violations.Enqueue("no replacement was tuned on the tuner the replaced session left");
+            }
+
             if (!violations.IsEmpty)
             {
                 throw new SeededFailure(seed, string.Join(Environment.NewLine, violations.Take(10)));
@@ -357,9 +365,13 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
             {
                 int roll = StopsMoreOften(random, random.Next(100));
 
-                if (roll < 37)
+                if (roll < 30)
                 {
                     await BeginAsync(random, worker, Pick(random, Purposes), Pick(random, Channels));
+                }
+                else if (roll < 37)
+                {
+                    await ReplaceAsync(random, worker);
                 }
                 else if (roll < 45)
                 {
@@ -407,7 +419,24 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
         private int StopsMoreOften(Random random, int roll) =>
             sessionsAreShort && roll < 45 && random.Next(5) < 3 ? 50 : roll;
 
-        private async Task BeginAsync(Random random, int worker, SessionPurpose purpose, int channel)
+        private async Task ReplaceAsync(Random random, int worker)
+        {
+            TunerSession[] watched = [.. manager.Sessions.Where(session => session.Purpose is SessionPurpose.Live)];
+
+            if (watched.Length is 0)
+            {
+                await BeginAsync(random, worker, SessionPurpose.Live, Pick(random, Channels));
+
+                return;
+            }
+
+            TunerSession replaced = Pick(random, watched);
+            int[] others = [.. Channels.Where(channel => channel != channelOf.GetValueOrDefault(replaced.SessionId))];
+
+            await BeginAsync(random, worker, SessionPurpose.Live, Pick(random, others), replaced.SessionId);
+        }
+
+        private async Task BeginAsync(Random random, int worker, SessionPurpose purpose, int channel, SessionId? replaces = null)
         {
             using var leaving = new CancellationTokenSource();
             SessionId sessionId = SessionId.Parse($"w{worker}-{Interlocked.Increment(ref begun)}");
@@ -427,6 +456,7 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
                     EndsAt = purpose is SessionPurpose.Recording or SessionPurpose.Live
                         ? now.AddMinutes(random.Next(1, 10))
                         : null,
+                    ReplacesSessionId = replaces,
                 },
                 leaving.Token
             );
@@ -500,6 +530,34 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
 
             Check("after a request left mid-open");
             devices.ReleaseTheHeldOpen();
+        }
+
+        private async Task ReplaceAWatchedSessionAsync()
+        {
+            for (int attempt = 0; attempt < 5 && Retuned is 0; attempt++)
+            {
+                SessionId watched = SessionId.Parse($"watched-{attempt}");
+                SessionId replacement = SessionId.Parse($"replacement-{attempt}");
+
+                channelOf[watched] = Channels[0];
+                channelOf[replacement] = Channels[1];
+
+                await manager.BeginAsync(
+                    new StartSessionRequest { SessionId = watched, Purpose = SessionPurpose.Live, Tuning = new TuningRequest(TunerKind.Terrestrial, Channels[0], 50001) }
+                ).WaitAsync(Forever);
+                await manager.BeginAsync(
+                    new StartSessionRequest
+                    {
+                        SessionId = replacement,
+                        Purpose = SessionPurpose.Live,
+                        Tuning = new TuningRequest(TunerKind.Terrestrial, Channels[1], 50001),
+                        ReplacesSessionId = watched,
+                    }
+                ).WaitAsync(Forever);
+                Check($"after a watched session was replaced, attempt {attempt}");
+                await manager.StopAsync(watched, "stress", CancellationToken.None);
+                await manager.StopAsync(replacement, "stress", CancellationToken.None);
+            }
         }
 
         private async Task StopAsync(Random random)
@@ -643,8 +701,83 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
         private readonly ManualResetEventSlim heldOpen = new(false);
         private readonly ManualResetEventSlim releaseHeld = new(false);
         private int underWay;
+        private int retuned;
 
         public int OpensUnderWay => Volatile.Read(ref underWay);
+
+        public int Retuned => Volatile.Read(ref retuned);
+
+        public ITunerDevice Retune(
+            ITunerDevice held,
+            DeviceSettings device,
+            TuningRequest tuning,
+            TuneParams? tune,
+            HeadHold hold,
+            SessionPurpose? purpose,
+            CancellationToken stopping
+        )
+        {
+            string deviceId = device.Id!;
+
+            if (held is not Device { Closed: false } open || open.DeviceId != deviceId)
+            {
+                Report($"{deviceId} was to be tuned again on a device that is not open on it");
+
+                throw new TunerNotRetunedException($"{deviceId} is not open");
+            }
+
+            BeginRetuning(deviceId);
+            Interlocked.Increment(ref underWay);
+
+            try
+            {
+                Thread.Sleep(random.Value!.Next(0, 4));
+                stopping.ThrowIfCancellationRequested();
+
+                if (random.Value!.Next(40) is 0)
+                {
+                    throw new DvbDeviceException($"{deviceId} did not lock on the new channel", TuningFailure.NoLock);
+                }
+
+                if (random.Value!.Next(40) is 0)
+                {
+                    throw new IOException($"{deviceId} stopped answering while it was tuned again.");
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref underWay);
+                EndRetuning(deviceId);
+            }
+
+            Interlocked.Increment(ref retuned);
+
+            return held;
+        }
+
+        private void BeginRetuning(string deviceId)
+        {
+            lock (gate)
+            {
+                int handles = open.GetValueOrDefault(deviceId) + probing.GetValueOrDefault(deviceId);
+                int others = opening.GetValueOrDefault(deviceId);
+
+                if (handles is not 1 || others > 0)
+                {
+                    violations.Enqueue($"{deviceId} was tuned again while {handles} of it was open and {others} other opens were under way");
+                }
+
+                opening[deviceId] = others + 1;
+            }
+        }
+
+        private void EndRetuning(string deviceId)
+        {
+            lock (gate)
+            {
+                opening[deviceId] = opening.GetValueOrDefault(deviceId) - 1;
+            }
+        }
 
         public ManualResetEventSlim HoldTheNextOpen()
         {

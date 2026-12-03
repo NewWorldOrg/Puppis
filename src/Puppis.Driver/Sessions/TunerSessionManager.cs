@@ -386,6 +386,11 @@ public sealed class TunerSessionManager(
             return deviceRefusal;
         }
 
+        if (await StopTheReplacedAsync(request, cancellationToken) is { } replaced)
+        {
+            asking = asking with { Replacing = replaced };
+        }
+
         PoolGrant grant = pool.Acquire(asking);
 
         if (!grant.IsGranted)
@@ -427,6 +432,41 @@ public sealed class TunerSessionManager(
             now,
             cancellationToken
         );
+    }
+
+    private async Task<SessionId?> StopTheReplacedAsync(StartSessionRequest request, CancellationToken cancellationToken)
+    {
+        if (request.ReplacesSessionId is not { } replaced)
+        {
+            return null;
+        }
+
+        if (!sessions.TryGetValue(replaced, out TunerSession? session))
+        {
+            logger.LogInformation(
+                "Session {SessionId} replaces {Replaced}, which is not running, so the tuner is chosen as for any other session.",
+                request.SessionId.Value,
+                replaced.Value
+            );
+
+            return null;
+        }
+
+        if (session.Purpose is not SessionPurpose.Live)
+        {
+            logger.LogWarning(
+                "Session {SessionId} named {Replaced} as the session it replaces, and that one is {Purpose} rather than live, so it is left running.",
+                request.SessionId.Value,
+                replaced.Value,
+                session.Purpose
+            );
+
+            return null;
+        }
+
+        SessionStopOutcome stopped = await StopAsync(replaced, $"replaced by '{request.SessionId.Value}'", cancellationToken);
+
+        return stopped is SessionStopOutcome.Stopped ? replaced : null;
     }
 
     private async Task<SessionStart> ServeAsync(
@@ -848,15 +888,11 @@ public sealed class TunerSessionManager(
         {
             DeviceSettings settings = DeviceNamed(deviceId)
                 ?? throw new InvalidOperationException($"No device is called '{deviceId}'.");
+            HeadHold hold = HeadHolds.For(request.Purpose, request.Tuning, request.Tune, tables);
 
-            opened = deviceFactory.Create(
-                settings,
-                request.Tuning,
-                request.Tune,
-                HeadHolds.For(request.Purpose, request.Tuning, request.Tune, tables),
-                request.Purpose,
-                ticket.Stopping
-            );
+            opened = ticket.Retuning is { } held
+                ? RetuneOrOpen(held, settings, request, hold, ticket.Stopping)
+                : deviceFactory.Create(settings, request.Tuning, request.Tune, hold, request.Purpose, ticket.Stopping);
         }
         catch (Exception error)
         {
@@ -871,6 +907,60 @@ public sealed class TunerSessionManager(
         }
 
         Report(() => pool.Opened(ticket, opened), deviceId);
+    }
+
+    private ITunerDevice RetuneOrOpen(
+        ITunerDevice held,
+        DeviceSettings settings,
+        StartSessionRequest request,
+        HeadHold hold,
+        CancellationToken stopping
+    )
+    {
+        try
+        {
+            ITunerDevice retuned = deviceFactory.Retune(held, settings, request.Tuning, request.Tune, hold, request.Purpose, stopping);
+
+            logger.LogInformation(
+                "The device {DeviceId} was tuned to {Channel} for session {SessionId} without being closed.",
+                settings.Id,
+                TuningKey.Of(request),
+                request.SessionId.Value
+            );
+
+            return retuned;
+        }
+        catch (Exception failed) when (failed is OperationCanceledException or DvbDeviceException { Failure: TuningFailure.NoLock })
+        {
+            CloseAfterTheRetune(held, settings);
+
+            throw;
+        }
+        catch (Exception failed) when (failed is not OutOfMemoryException)
+        {
+            logger.LogWarning(
+                failed,
+                "The device {DeviceId} could not be tuned to {Channel} while it was open, so it is closed and opened afresh for session {SessionId}.",
+                settings.Id,
+                TuningKey.Of(request),
+                request.SessionId.Value
+            );
+            CloseAfterTheRetune(held, settings);
+
+            return deviceFactory.Create(settings, request.Tuning, request.Tune, hold, request.Purpose, stopping);
+        }
+    }
+
+    private void CloseAfterTheRetune(ITunerDevice held, DeviceSettings settings)
+    {
+        try
+        {
+            held.Dispose();
+        }
+        catch (Exception failed) when (failed is not OutOfMemoryException)
+        {
+            logger.LogWarning(failed, "Closing the device {DeviceId} after it was not tuned again failed.", settings.Id);
+        }
     }
 
     private void Report(Action toTheTable, string deviceId)

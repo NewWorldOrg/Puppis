@@ -29,6 +29,7 @@ public static class DriverGreeting
         DriverCapabilities.CardIdentification,
         DriverCapabilities.DeviceHardware,
         DriverCapabilities.CardReaderStatus,
+        DriverCapabilities.SessionReplacement,
         .. SignalQualityMetrics.All.Select(DriverCapabilities.SignalQualityMetric),
         .. SessionPurposes.Capabilities,
     ];

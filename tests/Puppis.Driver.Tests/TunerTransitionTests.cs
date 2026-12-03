@@ -29,8 +29,13 @@ public sealed class TunerTransitionTests
 
         public Table() => Pool = new TunerPool(Clock, TimeSpan.FromSeconds(5), [(Tuner, true)]);
 
-        public PoolGrant Ask(string sessionId, SessionPurpose purpose, TuningKey tuning) =>
-            Pool.Acquire(new PoolRequest(SessionId.Parse(sessionId), purpose, tuning, null, [Tuner]));
+        public PoolGrant Ask(string sessionId, SessionPurpose purpose, TuningKey tuning, string? replacing = null) =>
+            Pool.Acquire(
+                new PoolRequest(SessionId.Parse(sessionId), purpose, tuning, null, [Tuner])
+                {
+                    Replacing = replacing is null ? null : SessionId.Parse(replacing),
+                }
+            );
 
         public void Tune(string sessionId) => Pool.Tuned(Tuner, SessionId.Parse(sessionId), new FakeTunerDevice(55));
 
@@ -145,6 +150,7 @@ public sealed class TunerTransitionTests
     {
         [(State.Free, On.Claim)] = () => Then(Free(), table => table.Ask("new", SessionPurpose.Live, Here)),
         [(State.Ready, On.Claim)] = () => Then(Ready(), table => table.Ask("new", SessionPurpose.Live, There)),
+        [(State.Ready, On.Retune)] = () => Then(Ready(), table => table.Ask("new", SessionPurpose.Live, There, replacing: "holder")),
         [(State.Measuring, On.Claim)] = () => Then(Measuring(), table => table.Ask("new", SessionPurpose.Logo, Here)),
         [(State.Free, On.MeasureBegan)] = () => Then(Free(), table => table.Measure()),
         [(State.Measuring, On.MeasureEnded)] = () => Then(Free(), table => Assert.True(table.Pool.EndMeasuring(table.Measure()))),
