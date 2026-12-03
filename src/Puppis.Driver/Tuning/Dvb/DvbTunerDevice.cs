@@ -30,7 +30,7 @@ public static class LnbPower
             : LnbVoltage.Off;
 }
 
-public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
+public sealed class DvbTunerDevice : IRetunableTunerDevice, ISignalQualitySource
 {
     private const int SpillBytes = 188 * 1024;
 
@@ -42,11 +42,12 @@ public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
     private readonly TimeProvider time;
     private readonly DvbDevicePaths paths;
     private readonly DvbTunerSettings settings;
-    private readonly DvbChannel channel;
+    private readonly LnbVoltage voltage;
     private readonly DvbFrontend frontend;
     private readonly int demux;
     private readonly int dvr;
 
+    private DvbChannel channel;
     private long overflows;
     private bool closed;
 
@@ -56,6 +57,7 @@ public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
         DvbDevicePaths paths,
         DvbTunerSettings settings,
         DvbChannel channel,
+        LnbVoltage voltage,
         DvbFrontend frontend,
         int demux,
         int dvr
@@ -66,6 +68,7 @@ public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
         this.paths = paths;
         this.settings = settings;
         this.channel = channel;
+        this.voltage = voltage;
         this.frontend = frontend;
         this.demux = demux;
         this.dvr = dvr;
@@ -142,7 +145,7 @@ public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
 
             logger?.LogInformation("{Opening}: opened and locked in {Stages}.", what, stages);
 
-            return new DvbTunerDevice(calls, time, paths, settings, channel, frontend, demux, dvr);
+            return new DvbTunerDevice(calls, time, paths, settings, channel, voltage, frontend, demux, dvr);
         }
         catch
         {
@@ -152,6 +155,37 @@ public sealed class DvbTunerDevice : ITunerDevice, ISignalQualitySource
 
             throw;
         }
+    }
+
+    public void Retune(DvbChannel next, TunerOpening opening, CancellationToken stopping)
+    {
+        ObjectDisposedException.ThrowIf(closed, this);
+        stopping.ThrowIfCancellationRequested();
+
+        if (next.NeedsSatelliteAerial)
+        {
+            frontend.SetLnbVoltage(voltage);
+        }
+
+        frontend.Tune(next);
+        bool locked = frontend.WaitForLock(
+            time,
+            settings.LockPatience,
+            settings.LockPollInterval,
+            stopping,
+            out FrontendStatus lastSeen,
+            out _
+        );
+
+        if (!locked)
+        {
+            throw DvbFailure.NoLock(
+                $"{paths.Frontend}: the frontend did not lock onto {next} within {settings.LockPatience.TotalSeconds:0.#} seconds of being tuned again, and the last status it reported while waiting was {lastSeen}."
+            );
+        }
+
+        ThrowAwayWhatCameBeforeTheLock(calls, dvr);
+        channel = next;
     }
 
     public static void OpenAndClose(IDvbSystemCalls calls, DvbDevicePaths paths)
