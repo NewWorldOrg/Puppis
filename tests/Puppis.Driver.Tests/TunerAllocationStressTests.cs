@@ -538,19 +538,21 @@ public sealed class TunerAllocationStressTests(ITestOutputHelper output)
             {
                 SessionId watched = SessionId.Parse($"watched-{attempt}");
                 SessionId replacement = SessionId.Parse($"replacement-{attempt}");
+                int from = Channels[attempt % Channels.Length];
+                int to = Channels[(attempt + 1) % Channels.Length];
 
-                channelOf[watched] = Channels[0];
-                channelOf[replacement] = Channels[1];
+                channelOf[watched] = from;
+                channelOf[replacement] = to;
 
                 await manager.BeginAsync(
-                    new StartSessionRequest { SessionId = watched, Purpose = SessionPurpose.Live, Tuning = new TuningRequest(TunerKind.Terrestrial, Channels[0], 50001) }
+                    new StartSessionRequest { SessionId = watched, Purpose = SessionPurpose.Live, Tuning = new TuningRequest(TunerKind.Terrestrial, from, 50001) }
                 ).WaitAsync(Forever);
                 await manager.BeginAsync(
                     new StartSessionRequest
                     {
                         SessionId = replacement,
                         Purpose = SessionPurpose.Live,
-                        Tuning = new TuningRequest(TunerKind.Terrestrial, Channels[1], 50001),
+                        Tuning = new TuningRequest(TunerKind.Terrestrial, to, 50001),
                         ReplacesSessionId = watched,
                     }
                 ).WaitAsync(Forever);
