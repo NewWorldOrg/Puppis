@@ -987,6 +987,19 @@ public sealed class TransportStreamDescrambler : IDescrambler
     private bool Answered(IEnumerable<int> ecmPids) =>
         ecmPids.All(ecm => ecms.TryGetValue(ecm, out EcmState? state) && state.Answered);
 
+    public IDescrambler? Afresh(HeadHold hold)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            disposed = true;
+            ReportAHeadStillHeld("the tuner was tuned to another channel");
+        }
+
+        return new TransportStreamDescrambler(card, logger, holdLimit, hold, time, cardKind);
+    }
+
     public void Dispose()
     {
         lock (gate)
