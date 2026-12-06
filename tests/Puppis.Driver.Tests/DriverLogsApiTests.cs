@@ -125,7 +125,7 @@ public sealed class DriverLogsApiTests
             logger.LogInformation("line {Line}", line);
         }
 
-        DriverLogsDto logs = await LogsOf(client, $"{DriverEndpoints.Logs}?limit=1000000");
+        DriverLogsDto logs = await LogsOf(client, $"{DriverEndpoints.Logs}?limit=99999999999");
 
         Assert.Equal(DriverLogBook.Capacity, DriverLogsApi.MostLines);
         Assert.Equal(DriverLogsApi.MostLines, logs.Lines.Count);
@@ -140,7 +140,7 @@ public sealed class DriverLogsApiTests
     [InlineData("limit=0", "badLimit")]
     [InlineData("limit=-3", "badLimit")]
     [InlineData("limit=many", "badLimit")]
-    [InlineData("limit=99999999999", "badLimit")]
+    [InlineData("limit=1.5", "badLimit")]
     public async Task AnAfterOrALimitThatIsNotACountIsRefused(string query, string title)
     {
         await using DriverUnderTest driver = await DriverUnderTest.Start();

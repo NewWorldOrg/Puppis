@@ -48,6 +48,8 @@ public static class DriverCapabilities
 
     public const string SessionReplacement = "sessionReplacement";
 
+    public const string Logs = "logs";
+
     public const string SignalQualityMetricPrefix = "signalQuality.";
 
     public const string SessionPurposePrefix = "sessionPurpose.";

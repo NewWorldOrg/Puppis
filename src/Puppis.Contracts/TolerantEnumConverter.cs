@@ -439,3 +439,27 @@ public sealed class DiagnosticReasonConverter : TolerantEnumConverter<Diagnostic
             _ => null,
         };
 }
+
+public sealed class DriverLogLevelConverter : TolerantEnumConverter<DriverLogLevel>
+{
+    protected override string NameOf(DriverLogLevel value) =>
+        value switch
+        {
+            DriverLogLevel.Information => "Information",
+            DriverLogLevel.Warning => "Warning",
+            DriverLogLevel.Error => "Error",
+            DriverLogLevel.Critical => "Critical",
+            _ => "unspecified",
+        };
+
+    protected override DriverLogLevel? ValueOf(string name) =>
+        name switch
+        {
+            "Information" => DriverLogLevel.Information,
+            "Warning" => DriverLogLevel.Warning,
+            "Error" => DriverLogLevel.Error,
+            "Critical" => DriverLogLevel.Critical,
+            "unspecified" => DriverLogLevel.Unspecified,
+            _ => null,
+        };
+}
