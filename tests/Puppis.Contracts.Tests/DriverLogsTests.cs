@@ -32,10 +32,10 @@ public sealed class DriverLogsTests
 
     [Theory]
     [InlineData(DriverLogLevel.Unspecified, "unspecified")]
-    [InlineData(DriverLogLevel.Information, "Information")]
-    [InlineData(DriverLogLevel.Warning, "Warning")]
-    [InlineData(DriverLogLevel.Error, "Error")]
-    [InlineData(DriverLogLevel.Critical, "Critical")]
+    [InlineData(DriverLogLevel.Information, "information")]
+    [InlineData(DriverLogLevel.Warning, "warning")]
+    [InlineData(DriverLogLevel.Error, "error")]
+    [InlineData(DriverLogLevel.Critical, "critical")]
     public void TheLevelIsSpelledThisWay(DriverLogLevel value, string wire)
     {
         Assert.Equal($"\"{wire}\"", DriverJson.Serialize(value, DriverJson.Context.DriverLogLevel));
@@ -71,7 +71,7 @@ public sealed class DriverLogsTests
         };
 
         Assert.Equal(
-            """{"bootId":"4f2a9c","lines":[{"seq":1042,"at":"2026-08-08T12:04:31.402+00:00","level":"Warning","category":"Puppis.Driver.Example","message":"The example tuner did not lock.","exception":null}]}""",
+            """{"bootId":"4f2a9c","lines":[{"seq":1042,"at":"2026-08-08T12:04:31.402+00:00","level":"warning","category":"Puppis.Driver.Example","message":"The example tuner did not lock.","exception":null}]}""",
             DriverJson.Serialize(logs)
         );
     }

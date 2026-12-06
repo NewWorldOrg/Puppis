@@ -445,20 +445,20 @@ public sealed class DriverLogLevelConverter : TolerantEnumConverter<DriverLogLev
     protected override string NameOf(DriverLogLevel value) =>
         value switch
         {
-            DriverLogLevel.Information => "Information",
-            DriverLogLevel.Warning => "Warning",
-            DriverLogLevel.Error => "Error",
-            DriverLogLevel.Critical => "Critical",
+            DriverLogLevel.Information => "information",
+            DriverLogLevel.Warning => "warning",
+            DriverLogLevel.Error => "error",
+            DriverLogLevel.Critical => "critical",
             _ => "unspecified",
         };
 
     protected override DriverLogLevel? ValueOf(string name) =>
         name switch
         {
-            "Information" => DriverLogLevel.Information,
-            "Warning" => DriverLogLevel.Warning,
-            "Error" => DriverLogLevel.Error,
-            "Critical" => DriverLogLevel.Critical,
+            "information" => DriverLogLevel.Information,
+            "warning" => DriverLogLevel.Warning,
+            "error" => DriverLogLevel.Error,
+            "critical" => DriverLogLevel.Critical,
             "unspecified" => DriverLogLevel.Unspecified,
             _ => null,
         };
