@@ -1458,6 +1458,7 @@ public sealed class TunerSessionManagerTests : IDisposable
                 DriverCapabilities.DeviceHardware,
                 DriverCapabilities.CardReaderStatus,
                 DriverCapabilities.SessionReplacement,
+                DriverCapabilities.Logs,
                 "signalQuality.cnr",
                 "signalQuality.postViterbiBitError",
                 "sessionPurpose.surveyNow",

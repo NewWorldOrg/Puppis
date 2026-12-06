@@ -24,6 +24,7 @@ public sealed class LiveSupplyTests
                 "/stray-files",
                 "/conditional-access-card",
                 "/card-reader",
+                "/logs",
             ],
             DriverEndpoints.All);
     }

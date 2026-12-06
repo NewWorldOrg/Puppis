@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Puppis.Contracts;
 
 public static class DriverEndpoints
@@ -32,6 +34,12 @@ public static class DriverEndpoints
 
     public const string CardReader = "/card-reader";
 
+    public const string Logs = "/logs";
+
+    public const string AfterQuery = "after";
+
+    public const string LimitQuery = "limit";
+
     public const string SubscriberQuery = "as";
 
     public const string OutputRootQuery = "root";
@@ -64,6 +72,17 @@ public static class DriverEndpoints
                 nameof(recordingId)
             );
 
+    public static string LogsAfter(long after, int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(after);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{Logs}?{AfterQuery}={after}&{LimitQuery}={limit}"
+        );
+    }
+
     private static string Segment(SessionId sessionId) =>
         sessionId.Value
         ?? throw new ArgumentException(
@@ -86,5 +105,6 @@ public static class DriverEndpoints
         StrayFiles,
         ConditionalAccessCard,
         CardReader,
+        Logs,
     ];
 }

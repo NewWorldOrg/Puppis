@@ -14,6 +14,7 @@ using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
 using Puppis.Driver.Events;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Recording;
 using Puppis.Driver.Sessions;
@@ -171,6 +172,10 @@ public static class DriverApi
                 ReceptionJsonContext.Default.ReceptionView
             );
 
+        DriverLogBook book = app.Services.GetRequiredService<DriverLogBook>();
+
+        RequestDelegate logs = context => DriverLogsApi.ShowAsync(context, book, hello);
+
         app.MapGet(DriverEndpoints.Health, health);
         app.MapGet(ReceptionViews.Path, reception);
         app.MapGet(DriverEndpoints.Diagnostics, diagnostics);
@@ -193,6 +198,7 @@ public static class DriverApi
         app.MapPost(DriverEndpoints.Restart, restart);
         app.MapGet(DriverEndpoints.ConditionalAccessCard, card);
         app.MapGet(DriverEndpoints.CardReader, cardReader);
+        app.MapGet(DriverEndpoints.Logs, logs);
     }
 
     public const string NoCardTitle = "No card has answered";

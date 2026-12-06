@@ -82,4 +82,7 @@ public static class DriverJson
 [JsonSerializable(typeof(SessionState))]
 [JsonSerializable(typeof(SessionStopReason))]
 [JsonSerializable(typeof(DiagnosticReason))]
+[JsonSerializable(typeof(DriverLogsDto))]
+[JsonSerializable(typeof(DriverLogLineDto))]
+[JsonSerializable(typeof(DriverLogLevel))]
 public sealed partial class DriverJsonContext : JsonSerializerContext;

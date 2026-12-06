@@ -617,14 +617,20 @@ public sealed class WireStabilityTests
     [Fact]
     public void AskingWhichCardAnsweredTakesItsPlaceAfterEverythingThatCameBefore()
     {
-        Assert.Equal("/conditional-access-card", DriverEndpoints.All[^2]);
-        Assert.Equal(EndpointsTheFrontendReaches.Length + 8, DriverEndpoints.All.Count);
+        Assert.Equal("/conditional-access-card", DriverEndpoints.All[^3]);
+        Assert.Equal(EndpointsTheFrontendReaches.Length + 9, DriverEndpoints.All.Count);
     }
 
     [Fact]
     public void AskingAfterTheReaderTakesItsPlaceAfterAskingWhichCardAnswered()
     {
-        Assert.Equal("/card-reader", DriverEndpoints.All[^1]);
+        Assert.Equal("/card-reader", DriverEndpoints.All[^2]);
+    }
+
+    [Fact]
+    public void AskingForTheDriversLinesTakesItsPlaceAfterAskingAfterTheReader()
+    {
+        Assert.Equal("/logs", DriverEndpoints.All[^1]);
     }
 
     [Fact]

@@ -14,6 +14,7 @@ using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
 using Puppis.Driver.Events;
 using Puppis.Driver.Ipc;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Recording;
 using Puppis.Driver.Sessions;
@@ -125,6 +126,8 @@ public static class DriverHost
         builder.Services.AddSingleton(configuration);
         builder.Services.AddSingleton(stopRequest ?? new DriverStopRequest());
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(provider => new DriverLogBook(provider.GetRequiredService<TimeProvider>()));
+        DriverLogging.Apply(builder.Logging);
         builder.Services.AddSingleton(provider =>
             Descramblers.For(
                 provider.GetRequiredService<DriverConfiguration>(),
