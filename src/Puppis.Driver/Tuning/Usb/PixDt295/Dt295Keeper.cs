@@ -29,7 +29,7 @@ public sealed class Dt295Keeper : IDisposable
             return null;
         }
 
-        if (taken.Path == path && taken.IsOpen && taken.StillAsLeft(stages))
+        if (IsAsItWasLeft(taken, path, stages))
         {
             return taken;
         }
@@ -37,6 +37,20 @@ public sealed class Dt295Keeper : IDisposable
         taken.Close();
 
         return null;
+    }
+
+    private static bool IsAsItWasLeft(Dt295Bridge taken, string path, StageTimes? stages)
+    {
+        try
+        {
+            return taken.Path == path && taken.IsOpen && taken.StillAsLeft(stages);
+        }
+        catch
+        {
+            taken.Close();
+
+            throw;
+        }
     }
 
     public void Keep(string deviceId, Dt295Bridge bridge)

@@ -379,19 +379,30 @@ public sealed class IdleReceptionMeasurer(
                     couldNotBeOpened[deviceId] = now;
                 }
 
-                logger.LogWarning(
-                    reading.Cause,
-                    "The tuner {DeviceId} could not be opened to be measured on {Channel}, so it is not measured again for {Hours} hours.",
-                    deviceId,
-                    channel,
-                    ReceptionBook.RetryAfter.TotalHours
-                );
-                manager.LookAgainAt(deviceId);
+                SayItCouldNotBeOpenedAndLookForIt(deviceId, channel, reading.Cause);
 
                 break;
         }
 
         return new IdleMeasurement(deviceId, channel, reading.End);
+    }
+
+    private void SayItCouldNotBeOpenedAndLookForIt(string deviceId, TuningKey channel, Exception? cause)
+    {
+        try
+        {
+            logger.LogWarning(
+                cause,
+                "The tuner {DeviceId} could not be opened to be measured on {Channel}, so it is not measured again for {Hours} hours.",
+                deviceId,
+                channel,
+                ReceptionBook.RetryAfter.TotalHours
+            );
+        }
+        finally
+        {
+            manager.LookAgainAt(deviceId);
+        }
     }
 
     private void SayWhetherItsSignalCouldBeRead(IdleMeasurement measurement, Reading reading)

@@ -345,6 +345,8 @@ internal sealed class FakeDt295 : IUsbConnection, IFr30Memory
 
     public Exception? DisposingThrows { get; set; }
 
+    public Exception? BulkThrows { get; set; }
+
     public void Dispose()
     {
         Disposed = true;
@@ -658,6 +660,11 @@ internal sealed class FakeDt295 : IUsbConnection, IFr30Memory
                 if (device.BulkClosed)
                 {
                     throw new ObjectDisposedException(nameof(Reader));
+                }
+
+                if (device.BulkThrows is { } failure)
+                {
+                    throw failure;
                 }
 
                 while (pending.Count < transferBytes && device.bulk.TryDequeue(out byte[]? packet))

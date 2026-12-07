@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Contracts;
@@ -6,6 +7,7 @@ using Puppis.Driver.Ipc;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Sessions;
 using Puppis.Driver.Tuning;
+using Puppis.Driver.Tuning.Dvb;
 
 namespace Puppis.Driver.Tests;
 
@@ -747,6 +749,182 @@ public sealed class IdleReceptionMeasurerTests
 
         Assert.Null(measurer.MeasureIfDue());
         Assert.Empty(hardware.Happened);
+    }
+
+    [Fact]
+    public void ATunerThatCannotBeOpenedToBeMeasuredLeavesAWarningThatCarriesWhy()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.Broken.Add("north");
+        Know(Here);
+        Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        measurer.MeasureIfDue();
+
+        CapturedLine warning = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Warning);
+        Assert.Equal(
+            "The tuner {DeviceId} could not be opened to be measured on {Channel}, so it is not measured again for {Hours} hours.",
+            warning.Template
+        );
+        Assert.Equal(TuningFailure.DeviceUnusable, Assert.IsType<DvbDeviceException>(warning.Exception).Failure);
+        Assert.Equal("north", warning.Values["DeviceId"]);
+        Assert.Equal(Here, warning.Values["Channel"]);
+        Assert.Equal(ReceptionBook.RetryAfter.TotalHours, warning.Values["Hours"]);
+    }
+
+    [Fact]
+    public void ATunerThatCannotBeOpenedIsStillLookedForWhenTheWarningCannotBeWritten()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.Broken.Add("north");
+        Know(Here);
+        List<string> lookedFor = [];
+        var manager = new TunerSessionManager(
+            configuration,
+            hardware,
+            clock,
+            NullLogger<TunerSessionManager>.Instance,
+            reception: book,
+            presence: device =>
+            {
+                lookedFor.Add(device.Id!);
+
+                return false;
+            }
+        );
+        made = manager;
+        var refusing = new RefusingToWrite<IdleReceptionMeasurer>("could not be opened to be measured");
+        var measurer = new IdleReceptionMeasurer(configuration, manager, book, hardware, clock, refusing, TimeSpan.Zero);
+        clock.Advance(Rested);
+
+        Assert.Same(refusing.Thrown, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+
+        Assert.Equal(["north"], lookedFor);
+    }
+
+    [Fact]
+    public void AnOpeningThatFailsInAWayNothingForesawIsNotTakenForATunerThatCouldNotBeOpened()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        hardware.WhileOpening = _ => throw broken;
+        Know(Here);
+        TunerSessionManager manager = Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+
+        Assert.False(manager.IsFaulted("north", out _));
+        Assert.Equal(TunerAllocationState.Free, Table("north").State);
+        Assert.Equal(["probe opened north 31", "probe closed north"], hardware.Happened);
+        Assert.DoesNotContain(log.Entries, entry => entry.Template.Contains("could not be opened to be measured", StringComparison.Ordinal));
+
+        clock.Advance(Gap);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+    }
+
+    [Fact]
+    public void AReadingThatFailsInAWayNothingForesawDoesNotFaultTheTunerAndTheTunerIsClosedAndFree()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        hardware.WhileReading = (_, _) => throw broken;
+        Know(Here);
+        TunerSessionManager manager = Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+
+        Assert.False(manager.IsFaulted("north", out _));
+        Assert.Equal(TunerAllocationState.Free, Table("north").State);
+        Assert.Equal(["probe opened north 31", "probe closed north"], hardware.Happened);
+        Assert.Equal(ReceptionStanding.Unmeasured, book.StandingOf("north", On(Here)));
+    }
+
+    [Fact]
+    public async Task AMeasurementThatFailsInAWayNothingForesawIsWrittenAsAnErrorWithItsExceptionAndTheNextLookTriesAgain()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        hardware.WhileOpening = _ => throw broken;
+        Know(Here);
+        var timers = new SteppedTimeProvider(Start);
+        using IdleReceptionMeasurer measurer = Measurer(timers);
+
+        await measurer.StartAsync(CancellationToken.None);
+        timers.Advance(Rested);
+        await WaitUntilAsync(() => log.Saying("Measuring an idle tuner failed in a way nothing foresaw").Count is 1);
+
+        CapturedLine error = Assert.Single(log.Saying("Measuring an idle tuner failed in a way nothing foresaw"));
+        Assert.Equal(LogLevel.Error, error.Level);
+        Assert.Same(broken, error.Exception);
+
+        hardware.WhileOpening = null;
+        timers.Advance(Rested);
+        await WaitUntilAsync(() => measurer.Finished is 1);
+
+        Assert.Equal(1, book.StandingOf("north", On(Here)).Kept);
+        await measurer.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public void ATunerNoneOfWhoseReadingsCouldBeReadIsWrittenOnceWithTheExceptionAndAgainOnceItsSignalIsRead()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.Unreadable.UnionWith(Enumerable.Range(0, IdleReceptionMeasurer.Readings).Select(read => ("north", read)));
+        Know(Here, There, Yonder);
+        Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
+
+        CapturedLine unread = Assert.Single(log.Saying("none of the {Readings} readings of its signal could be read"));
+        Assert.Equal(LogLevel.Warning, unread.Level);
+        Assert.IsType<DvbDeviceException>(unread.Exception);
+        Assert.Equal("north", unread.Values["DeviceId"]);
+        Assert.Equal(Here, unread.Values["Channel"]);
+        Assert.Equal(IdleReceptionMeasurer.Readings, unread.Values["Readings"]);
+
+        clock.Advance(Gap);
+
+        Assert.Equal(new IdleMeasurement("north", There, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
+
+        Assert.Single(log.Saying("none of the {Readings} readings of its signal could be read"));
+        Assert.Empty(log.Saying("could be read again"));
+
+        hardware.Unreadable.Clear();
+        clock.Advance(Gap);
+
+        Assert.Equal(new IdleMeasurement("north", Yonder, IdleMeasurementEnd.Kept, 20), measurer.MeasureIfDue());
+
+        CapturedLine again = Assert.Single(log.Saying("could be read again"));
+        Assert.Equal(LogLevel.Information, again.Level);
+        Assert.Equal("The signal of the tuner {DeviceId} could be read again while it was measured on {Channel}.", again.Template);
+        Assert.Equal("north", again.Values["DeviceId"]);
+        Assert.Equal(Yonder, again.Values["Channel"]);
+        Assert.Null(again.Exception);
+    }
+
+    [Fact]
+    public void ATunerSomeOfWhoseReadingsCouldBeReadLeavesNoLineAboutItsSignal()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.Unreadable.Add(("north", 2));
+        Know(Here);
+        Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        measurer.MeasureIfDue();
+
+        Assert.DoesNotContain(log.Entries, entry => entry.Level >= LogLevel.Warning);
+        Assert.Empty(log.Saying("could be read again"));
     }
 
     private static async Task WaitUntilAsync(Func<bool> met)

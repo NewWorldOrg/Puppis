@@ -417,15 +417,19 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         closed = true;
         long began = Stopwatch.GetTimestamp();
         List<Exception> failures = [];
-        bool stopped = Quietly(capture.Stop, failures) & Quietly(reader.Dispose, failures);
+        bool letGo = false;
 
-        if (stopped && !broken)
+        try
         {
-            Rest(kept, standby, failures);
+            StopAndRestOrClose(failures);
+            letGo = true;
         }
-        else
+        finally
         {
-            usb.Dispose();
+            if (!letGo)
+            {
+                usb.Dispose();
+            }
         }
 
         SayWhatWouldNotStop(failures);
@@ -436,6 +440,20 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             Stopwatch.GetElapsedTime(began).TotalMilliseconds,
             standby?.Holds(usb.Path) is true ? "kept asleep for the next session" : "closed"
         );
+    }
+
+    private void StopAndRestOrClose(List<Exception> failures)
+    {
+        bool stopped = Quietly(capture.Stop, failures) & Quietly(reader.Dispose, failures);
+
+        if (stopped && !broken)
+        {
+            Rest(kept, standby, failures);
+        }
+        else
+        {
+            usb.Dispose();
+        }
     }
 
     private void SayWhatWouldNotStop(List<Exception> failures)
