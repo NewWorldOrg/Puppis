@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Contracts;
@@ -297,13 +298,20 @@ public sealed class Dt295KeptReviewTests
 
     private static (TunerDeviceFactory Factory, FakeDt295 Fake, SlotCards Slots, CapturingLogger<TunerDeviceFactory> Logger) Driver()
     {
+        var logger = new CapturingLogger<TunerDeviceFactory>();
+        (TunerDeviceFactory factory, FakeDt295 fake, SlotCards slots) = Driver(logger);
+
+        return (factory, fake, slots, logger);
+    }
+
+    private static (TunerDeviceFactory Factory, FakeDt295 Fake, SlotCards Slots) Driver(ILogger logger)
+    {
         FakeDt295 fake = FakeDt295.Locking();
         fake.Broadcasting = true;
         (DevicePacing pacing, _) = PixDt295Support.Pacing(fake);
         var slots = new SlotCards(null);
-        var logger = new CapturingLogger<TunerDeviceFactory>();
 
-        return (TunerDeviceFactory.Using(Configuration(), new FakeDt295Host(fake), pacing, slots, fake.HandlerHash(), logger), fake, slots, logger);
+        return (TunerDeviceFactory.Using(Configuration(), new FakeDt295Host(fake), pacing, slots, fake.HandlerHash(), logger), fake, slots);
     }
 
     private static ITunerDevice Session(TunerDeviceFactory factory, int channel = 22) =>
@@ -455,6 +463,87 @@ public sealed class Dt295KeptReviewTests
         Assert.False(slots.Unscrambles);
         Assert.Contains(logger.Lines, line => line.StartsWith("Warning", StringComparison.Ordinal));
         fake.DisposingThrows = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void AClosingStepThatFailsLeavesOneWarningWithItsExceptionTheTunerAndTheStep()
+    {
+        (TunerDeviceFactory factory, FakeDt295 fake, _, CapturingLogger<TunerDeviceFactory> logger) = Driver();
+        Session(factory).Dispose();
+        var thrown = new ArgumentException("synthetic");
+        fake.DisposingThrows = thrown;
+
+        factory.Looked(Tuner, present: false);
+
+        CapturedLine warning = Assert.Single(logger.Entries, entry => entry.Level is LogLevel.Warning);
+        Assert.Equal("devices['{DeviceId}'] at {Path}: {Steps} failed as {When}; the steps after it were still run.", warning.Template);
+        Assert.Same(thrown, warning.Exception);
+        Assert.Equal("usb1-2", warning.Values["DeviceId"]);
+        Assert.Equal(Path, warning.Values["Path"]);
+        Assert.Equal("closing the device", warning.Values["Steps"]);
+        Assert.Equal("it was closed", warning.Values["When"]);
+        fake.DisposingThrows = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ClosingStepsThatFailTogetherLeaveOneWarningThatCarriesEachOfTheirExceptions()
+    {
+        (TunerDeviceFactory factory, FakeDt295 fake, _, CapturingLogger<TunerDeviceFactory> logger) = Driver();
+        Session(factory).Dispose();
+        var thrown = new ArgumentException("synthetic");
+        fake.FailingWrite = reached => reached == CopyProgram.HookAt;
+        fake.DisposingThrows = thrown;
+
+        factory.Looked(Tuner, present: false);
+
+        CapturedLine warning = Assert.Single(logger.Entries, entry => entry.Level is LogLevel.Warning);
+        AggregateException both = Assert.IsType<AggregateException>(warning.Exception);
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.IsType<DvbDeviceException>(both.InnerExceptions[0]);
+        Assert.Same(thrown, both.InnerExceptions[1]);
+        Assert.Equal("taking the hook out, closing the device", warning.Values["Steps"]);
+        fake.DisposingThrows = null;
+        fake.FailingWrite = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void AClosingWhoseWarningCannotBeWrittenHasStillRunEveryStep()
+    {
+        var refusing = new RefusingToWrite<TunerDeviceFactory>("failed as it was closed");
+        (TunerDeviceFactory factory, FakeDt295 fake, _) = Driver(refusing);
+        Session(factory).Dispose();
+        fake.FailingWrite = reached => reached == CopyProgram.HookAt;
+
+        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(() => factory.Looked(Tuner, present: false));
+
+        Assert.Same(refusing.Thrown, thrown);
+        Assert.Equal(BridgeWindow.AtPowerOn, fake.Word(BridgeWindow.ReadWindow));
+        Assert.Equal(BridgeWindow.AtPowerOn, fake.Word(BridgeWindow.WriteWindow));
+        Assert.Equal(0u, fake.Word(CardUart.Power));
+        Assert.True(fake.Disposed);
+        fake.FailingWrite = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ASlotWhoseCardDoesNotAnswerLeavesAWarningThatCarriesWhyTheTunerAndTheChannel()
+    {
+        (TunerDeviceFactory factory, FakeDt295 fake, _, CapturingLogger<TunerDeviceFactory> logger) = Driver();
+        fake.AnswerToReset = [];
+
+        using (Session(factory))
+        {
+            CapturedLine warning = Assert.Single(logger.Saying("No card answered the reader as this tuner opened"));
+
+            Assert.Equal(LogLevel.Warning, warning.Level);
+            Assert.IsType<DescramblingException>(warning.Exception);
+            Assert.Equal("usb1-2", warning.Values["DeviceId"]);
+            Assert.Equal("physical channel 22", warning.Values["Channel"]);
+        }
+
         factory.Dispose();
     }
 }

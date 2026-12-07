@@ -24,7 +24,8 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         DevicePacing pacing,
         ILogger? logger = null,
         CechZd1Standby? standby = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        string? deviceId = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -33,7 +34,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         CechZd1Standby.KeptTuner? kept = standby?.Take(path);
         CechZd1Standby? keptIn = kept is null ? null : standby;
 
-        if (kept is not null && Woken(kept, hertz, keptIn, logger, cancellationToken) is { } woken)
+        if (kept is not null && Woken(kept, hertz, keptIn, logger, deviceId ?? path, cancellationToken) is { } woken)
         {
             return woken;
         }
@@ -59,6 +60,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         long hertz,
         CechZd1Standby? keptIn,
         ILogger? logger,
+        string deviceId,
         CancellationToken cancellationToken
     )
     {
@@ -73,7 +75,8 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         {
             logger?.LogWarning(
                 fault,
-                "{Path}: the tuner kept open did not answer while its reception was being measured, so it is started afresh.",
+                "devices['{DeviceId}'] at {Path}: the tuner kept open did not answer while its reception was being measured, so it is started afresh.",
+                deviceId,
                 kept.Path
             );
         }
@@ -84,20 +87,9 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        Close(kept.Frontend, kept.Usb);
+        CechZd1TunerDevice.SleepAndRelease(kept.Frontend, kept.Usb);
 
         return null;
-    }
-
-    private static void Close(CechZd1Frontend? frontend, TurnTakingConnection usb)
-    {
-        if (frontend is not null)
-        {
-            CechZd1TunerDevice.Quietly(frontend.Sleep);
-            CechZd1TunerDevice.Quietly(() => frontend.Demodulator.LedGreen());
-        }
-
-        usb.Dispose();
     }
 
     private static CechZd1Standby.KeptTuner Started(
@@ -124,7 +116,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         }
         catch
         {
-            Close(frontend, usb);
+            CechZd1TunerDevice.SleepAndRelease(frontend, usb);
 
             throw;
         }
@@ -140,7 +132,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         }
         catch
         {
-            Close(started.Frontend, started.Usb);
+            CechZd1TunerDevice.SleepAndRelease(started.Frontend, started.Usb);
 
             throw;
         }

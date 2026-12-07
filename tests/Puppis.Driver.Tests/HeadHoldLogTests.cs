@@ -1,5 +1,7 @@
 using System.Text;
 
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.CardLending;
 using Puppis.Driver.Descrambling;
@@ -18,8 +20,9 @@ public sealed class HeadHoldLogTests
 
     private const int OtherVideoPid = 0x0121;
 
-    private const string HeldAsItStands =
-        "The head of the stream was held for 940 bytes without every programme and ECM being read, so it is handed on as it stands.";
+    private const string OnTheTuner = "devices['tuner-under-test'] on Terrestrial channel 13: ";
+
+    private static readonly TunedStream Tuned = new("tuner-under-test", "Terrestrial channel 13");
 
     private static readonly byte[] FirstEcm = Encoding.ASCII.GetBytes("synthetic ecm one");
 
@@ -50,7 +53,8 @@ public sealed class HeadHoldLogTests
                 limitInPackets is 0 ? TransportStreamDescrambler.LongestHold : limitInPackets * SyntheticScrambledStream.PacketLength,
                 hold,
                 clock,
-                cardKind
+                cardKind,
+                Tuned
             ),
             clock,
             log
@@ -64,8 +68,18 @@ public sealed class HeadHoldLogTests
         return stream.Input;
     }
 
+    private static IReadOnlyList<string> Said(CapturingLogger<TransportStreamDescrambler> log) =>
+        [.. log.Entries.Select(entry => $"{entry.Level} {AfterNamingTheTuner(entry.Message)}")];
+
+    private static string AfterNamingTheTuner(string message)
+    {
+        Assert.StartsWith(OnTheTuner, message, StringComparison.Ordinal);
+
+        return message[OnTheTuner.Length..];
+    }
+
     private static string LimitWarning(CapturingLogger<TransportStreamDescrambler> log) =>
-        Assert.Single(log.Lines, line => line.Contains("reached its size limit under", StringComparison.Ordinal));
+        Assert.Single(Said(log), line => line.Contains("reached its size limit under", StringComparison.Ordinal));
 
     [Fact]
     public void ALiveHeadSaysWhenEachTableCameHowLongTheCardTookAndThatTheLiveConditionLetItGo()
@@ -84,7 +98,7 @@ public sealed class HeadHoldLogTests
                 "Information The first ECM, on PID 0x0901, was answered by the local card in 42.5 ms, 72.5 ms after the first byte was received.",
                 "Information The head of the stream, 564 bytes, was handed on 72.5 ms after the first byte was received under the live hold because the live condition was met: PAT after 0.0 ms, first PMT naming an ECM PID after 10.0 ms, first ECM after 30.0 ms, first answer from the card after 72.5 ms.",
             ],
-            log.Lines
+            Said(log)
         );
     }
 
@@ -145,7 +159,7 @@ public sealed class HeadHoldLogTests
         }
 
         Assert.Equal(
-            "Warning The head of the stream reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the ECM on PID 0x0901 had no answer (an ECM was not seen on it and the card was asked 0 times); 1 held scrambled packets of service 1 were on PIDs tied to no answered ECM (PID 0x0111).",
+            "Warning The head of the stream, 564 bytes, reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the ECM on PID 0x0901 had no answer (an ECM was not seen on it and the card was asked 0 times); 1 held scrambled packets of service 1 were on PIDs tied to no answered ECM (PID 0x0111).",
             LimitWarning(log)
         );
     }
@@ -161,7 +175,7 @@ public sealed class HeadHoldLogTests
         }
 
         Assert.Equal(
-            "Warning The head of the stream reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the PMT of service 1 on PID 0x0101 was not seen.",
+            "Warning The head of the stream, 376 bytes, reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the PMT of service 1 on PID 0x0101 was not seen.",
             LimitWarning(log)
         );
     }
@@ -177,7 +191,7 @@ public sealed class HeadHoldLogTests
         }
 
         Assert.Equal(
-            "Warning The head of the stream reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the PAT does not list service 1; no ECM PID is known; 1 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0121).",
+            "Warning The head of the stream, 376 bytes, reached its size limit under the service 1 hold, 0.0 ms after the first byte was received, with this still missing: the PAT does not list service 1; no ECM PID is known; 1 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0121).",
             LimitWarning(log)
         );
     }
@@ -196,7 +210,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The tables remembered for service 1 on Terrestrial channel 13 differed from what this stream carried (the PAT does not list the service), so they were forgotten.",
-            log.Lines.Last()
+            Said(log).Last()
         );
         Assert.Equal(0, memory.Count);
     }
@@ -213,7 +227,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The head of the stream, 376 bytes, was still held when the descrambler was closed, 15.0 ms after the first byte was received and 5.0 ms after the last, under the service 1 hold, with this still missing: the ECM on PID 0x0901 had no answer (an ECM was not seen on it and the card was asked 0 times); PAT after 0.0 ms, the service's PMT after 10.0 ms, first PMT naming an ECM PID after 10.0 ms, first ECM not seen, first answer from the card not seen.",
-            Assert.Single(log.Lines)
+            Assert.Single(Said(log))
         );
     }
 
@@ -231,7 +245,7 @@ public sealed class HeadHoldLogTests
             Assert.NotEmpty(descrambler.Descramble(After(clock, 20, new SyntheticScrambledStream().Ecm(EcmPid, FirstEcm))));
         }
 
-        return [.. log.Lines];
+        return [.. Said(log)];
     }
 
     [Fact]
@@ -252,7 +266,7 @@ public sealed class HeadHoldLogTests
                 "Information The first ECM, on PID 0x0901, was answered by the borrowed card in 42.5 ms, 52.5 ms after the first byte was received.",
                 "Information The head of the stream, 752 bytes, was handed on 452.5 ms after the first byte was received under the every-programme hold because the every-programme condition was met: PAT after 0.0 ms, first PMT naming an ECM PID after 5.0 ms, first ECM after 10.0 ms, first answer from the card after 52.5 ms.",
             ],
-            log.Lines
+            Said(log)
         );
     }
 
@@ -268,7 +282,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The head of the stream, 376 bytes, was handed on 0.0 ms after the first byte was received under the every-programme hold because the every-programme condition was met: PAT after 0.0 ms, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
-            Assert.Single(log.Lines)
+            Assert.Single(Said(log))
         );
     }
 
@@ -292,11 +306,10 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             [
-                $"Warning {HeldAsItStands}",
-                "Warning The head of the stream reached its size limit under the live hold, 390.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 5 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
+                "Warning The head of the stream, 940 bytes, reached its size limit under the live hold, 390.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 5 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
                 "Information The head of the stream, 940 bytes, was handed on 390.0 ms after the first byte was received under the live hold because it reached its size limit: PAT not seen, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
             ],
-            log.Lines
+            Said(log)
         );
     }
 
@@ -327,11 +340,10 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             [
-                "Warning The head of the stream was held for 1000.0 ms without every programme and ECM being read, so it is handed on as it stands.",
-                "Warning The head of the stream reached its time limit of 1000 ms under the live hold, 1000.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 2 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
+                "Warning The head of the stream, 376 bytes, reached its time limit of 1000 ms under the live hold, 1000.0 ms after the first byte was received, with this still missing: the PAT was not seen; no ECM PID is known; 2 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111).",
                 "Information The head of the stream, 376 bytes, was handed on 1000.0 ms after the first byte was received under the live hold because it reached its time limit of 1000 ms: PAT not seen, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
             ],
-            log.Lines
+            Said(log)
         );
     }
 
@@ -365,7 +377,7 @@ public sealed class HeadHoldLogTests
             Assert.Empty(descrambler.Descramble(stream[..SyntheticScrambledStream.PacketLength]));
             clock.Advance(TimeSpan.FromMilliseconds(999));
             Assert.Empty(descrambler.Descramble(stream[SyntheticScrambledStream.PacketLength..]));
-            Assert.Empty(log.Lines);
+            Assert.Empty(Said(log));
         }
     }
 
@@ -381,8 +393,8 @@ public sealed class HeadHoldLogTests
         }
 
         Assert.Equal(
-            "Warning The head of the stream reached its time limit of 1000 ms under the service 1 hold, 1200.0 ms after the first byte was received, with this still missing: the PMT of service 1 on PID 0x0101 was not seen.",
-            Assert.Single(log.Lines, line => line.Contains("reached its time limit of", StringComparison.Ordinal) && line.StartsWith("Warning", StringComparison.Ordinal))
+            "Warning The head of the stream, 376 bytes, reached its time limit of 1000 ms under the service 1 hold, 1200.0 ms after the first byte was received, with this still missing: the PMT of service 1 on PID 0x0101 was not seen.",
+            Assert.Single(Said(log), line => line.Contains("reached its time limit of", StringComparison.Ordinal) && line.StartsWith("Warning", StringComparison.Ordinal))
         );
     }
 
@@ -397,7 +409,7 @@ public sealed class HeadHoldLogTests
             Assert.Empty(descrambler.Descramble(stream[..SyntheticScrambledStream.PacketLength]));
             clock.Advance(TimeSpan.FromSeconds(30));
             Assert.Empty(descrambler.Descramble(stream[SyntheticScrambledStream.PacketLength..]));
-            Assert.Empty(log.Lines);
+            Assert.Empty(Said(log));
         }
     }
 
@@ -420,7 +432,7 @@ public sealed class HeadHoldLogTests
         string warning = LimitWarning(log);
 
         Assert.EndsWith("with this still missing: no ECM PID is known.", warning, StringComparison.Ordinal);
-        Assert.Contains($"Warning {HeldAsItStands}", log.Lines);
+        Assert.Equal(warning, Assert.Single(Said(log), line => line.StartsWith("Warning", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -487,7 +499,7 @@ public sealed class HeadHoldLogTests
         }
 
         Assert.Matches(
-            @"^Warning The head of the stream reached its size limit under the every-programme hold, \d+\.\d ms after the first byte was received, with this still missing: the PMT on PID 0x0102 was not seen\.$",
+            @"^Warning The head of the stream, 940 bytes, reached its size limit under the every-programme hold, \d+\.\d ms after the first byte was received, with this still missing: the PMT on PID 0x0102 was not seen\.$",
             LimitWarning(log)
         );
     }
@@ -510,7 +522,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The first ECM, on PID 0x0901, was answered by the local card in 42.5 ms, 292.5 ms after the first byte was received.",
-            Assert.Single(log.Lines, line => line.Contains("The first ECM", StringComparison.Ordinal))
+            Assert.Single(Said(log), line => line.Contains("The first ECM", StringComparison.Ordinal))
         );
     }
 
@@ -531,7 +543,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The head of the stream, 376 bytes, was still held when what it held was taken back unread, 77.5 ms after the first byte was received and 47.5 ms after the last, under the live hold, with this still missing: the ECM on PID 0x0901 had no answer (an ECM was seen on it 1 times and the card was asked 1 times without answering); PAT after 0.0 ms, first PMT naming an ECM PID after 10.0 ms, first ECM after 30.0 ms, first answer from the card not seen.",
-            Assert.Single(log.Lines)
+            Assert.Single(Said(log))
         );
     }
 
@@ -552,7 +564,7 @@ public sealed class HeadHoldLogTests
 
         Assert.Equal(
             "Information The head of the stream, 564 bytes, was still held when the descrambler was closed, 5120.0 ms after the first byte was received and 5000.0 ms after the last, under the live hold, with this still missing: no ECM PID is known; 2 held scrambled packets were on PIDs tied to no answered ECM (PID 0x0111); PAT after 0.0 ms, first PMT naming an ECM PID not seen, first ECM not seen, first answer from the card not seen.",
-            Assert.Single(log.Lines)
+            Assert.Single(Said(log))
         );
     }
 
@@ -565,7 +577,7 @@ public sealed class HeadHoldLogTests
         Assert.Empty(descrambler.WhatItCouldNotRead());
         descrambler.Dispose();
 
-        Assert.Empty(log.Lines);
+        Assert.Empty(Said(log));
     }
 
     [Fact]
@@ -578,8 +590,8 @@ public sealed class HeadHoldLogTests
         descrambler.WhatItCouldNotRead();
         descrambler.Dispose();
 
-        Assert.Single(log.Lines, line => line.Contains("The head of the stream", StringComparison.Ordinal));
-        Assert.DoesNotContain(log.Lines, line => line.Contains("was still held", StringComparison.Ordinal));
+        Assert.Single(Said(log), line => line.Contains("The head of the stream", StringComparison.Ordinal));
+        Assert.DoesNotContain(Said(log), line => line.Contains("was still held", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -595,7 +607,7 @@ public sealed class HeadHoldLogTests
                 .Input;
 
         IReadOnlyList<string> HeadLines(CapturingLogger<TransportStreamDescrambler> log) =>
-            [.. log.Lines.Where(line => line.Contains("The head of the stream", StringComparison.Ordinal))];
+            [.. Said(log).Where(line => line.Contains("The head of the stream", StringComparison.Ordinal))];
 
         (TransportStreamDescrambler takenBack, _, CapturingLogger<TransportStreamDescrambler> takenBackLog) = Open(
             HeadHold.WhatIsHeld,
@@ -646,7 +658,7 @@ public sealed class HeadHoldLogTests
             LimitWarning(log),
             StringComparison.Ordinal
         );
-        Assert.DoesNotContain(log.Lines, line => line.Contains("was still held", StringComparison.Ordinal));
+        Assert.DoesNotContain(Said(log), line => line.Contains("was still held", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -665,15 +677,15 @@ public sealed class HeadHoldLogTests
         using (descrambler)
         {
             Assert.Empty(descrambler.Descramble(held.Input));
-            Assert.Empty(log.Lines);
+            Assert.Empty(Said(log));
 
             Assert.NotEmpty(
                 descrambler.Descramble(new SyntheticScrambledStream().Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)]).Ecm(EcmPid, FirstEcm).Input)
             );
-            Assert.Equal(2, log.Lines.Count);
+            Assert.Equal(2, Said(log).Count);
 
             Assert.NotEmpty(descrambler.Descramble(following.Input));
-            Assert.Equal(2, log.Lines.Count);
+            Assert.Equal(2, Said(log).Count);
         }
     }
 
@@ -692,7 +704,7 @@ public sealed class HeadHoldLogTests
             descrambler.Descramble(stream.Input);
         }
 
-        string written = string.Join('\n', log.Lines);
+        string written = string.Join('\n', Said(log));
         string[] secrets =
         [
             Convert.ToHexString(FirstEcm),
@@ -705,7 +717,7 @@ public sealed class HeadHoldLogTests
             Convert.ToHexString(SyntheticCardKeys.CardId),
         ];
 
-        Assert.Equal(4, log.Lines.Count);
+        Assert.Equal(3, Said(log).Count);
         Assert.All(secrets, secret => Assert.DoesNotContain(secret, written, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -717,8 +729,8 @@ public sealed class HeadHoldLogTests
         byte[] stream = new SyntheticScrambledStream().Pat((1, PmtPid)).Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)]).Ecm(EcmPid, FirstEcm).Input;
         CardsOnHand lent = new();
 
-        using (IDescrambler local = Descramblers.Over(() => FakeSmartCardService.WithOneCard(out _), log, clock).Open(HeadHold.WhatIsHeld)!)
-        using (IDescrambler borrowed = BorrowedCards.Over(lent.Open, log, clock: clock).Open(HeadHold.WhatIsHeld)!)
+        using (IDescrambler local = Descramblers.Over(() => FakeSmartCardService.WithOneCard(out _), log, clock).Ask(HeadHold.WhatIsHeld, Tuned).Descrambler!)
+        using (IDescrambler borrowed = BorrowedCards.Over(lent.Open, log, clock: clock).Ask(HeadHold.WhatIsHeld, Tuned).Descrambler!)
         {
             local.Descramble(stream);
             borrowed.Descramble(stream);
@@ -729,8 +741,91 @@ public sealed class HeadHoldLogTests
                 "Information The first ECM, on PID 0x0901, was answered by the local card in 0.0 ms, 0.0 ms after the first byte was received.",
                 "Information The first ECM, on PID 0x0901, was answered by the borrowed card in 0.0 ms, 0.0 ms after the first byte was received.",
             ],
-            log.Lines.Where(line => line.Contains("The first ECM", StringComparison.Ordinal))
+            Said(log).Where(line => line.Contains("The first ECM", StringComparison.Ordinal))
         );
+    }
+
+    [Fact]
+    public void EveryLineNamesTheTunerAndTheChannelItIsAboutAsValues()
+    {
+        (TransportStreamDescrambler descrambler, _, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld, limitInPackets: 4);
+        SyntheticScrambledStream stream = new SyntheticScrambledStream()
+            .Pat((1, PmtPid), (2, OtherPmtPid))
+            .Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)])
+            .Scrambled(OtherVideoPid, FirstEcm, odd: true, seed: 1)
+            .Ecm(EcmPid, FirstEcm);
+
+        using (descrambler)
+        {
+            descrambler.Descramble(stream.Input);
+        }
+
+        Assert.Equal(3, log.Entries.Count);
+        Assert.All(
+            log.Entries,
+            entry =>
+            {
+                Assert.Equal("tuner-under-test", entry.Values["DeviceId"]);
+                Assert.Equal("Terrestrial channel 13", entry.Values["Channel"]);
+                Assert.Null(entry.Exception);
+            }
+        );
+    }
+
+    [Fact]
+    public void AHeadAtItsLimitIsWarnedOfOnceAndTheWarningCarriesHowMuchWasHeld()
+    {
+        (TransportStreamDescrambler descrambler, _, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld, limitInPackets: 5);
+
+        using (descrambler)
+        {
+            Assert.NotEmpty(descrambler.Descramble(ScrambledVideo(5).Input));
+        }
+
+        CapturedLine warning = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Warning);
+
+        Assert.Contains("reached its {Limit} under the {Hold} hold", warning.Template, StringComparison.Ordinal);
+        Assert.Equal(940, warning.Values["Bytes"]);
+        Assert.Equal("size limit", warning.Values["Limit"]);
+        Assert.Null(warning.Exception);
+        Assert.DoesNotContain(log.Entries, entry => entry.Message.Contains("handed on as it stands", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ADescramblerStartedAfreshForAnotherChannelNamesThatChannelFromThenOn()
+    {
+        (TransportStreamDescrambler descrambler, _, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld);
+        byte[] stream = new SyntheticScrambledStream().Pat((1, PmtPid)).Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)]).Ecm(EcmPid, FirstEcm).Input;
+
+        using (IDescrambler afresh = descrambler.Afresh(HeadHold.WhatIsHeld, new TunedStream("tuner-under-test", "Terrestrial channel 21"))!)
+        {
+            afresh.Descramble(stream);
+        }
+
+        Assert.NotEmpty(log.Entries);
+        Assert.All(
+            log.Entries,
+            entry =>
+            {
+                Assert.Equal("tuner-under-test", entry.Values["DeviceId"]);
+                Assert.Equal("Terrestrial channel 21", entry.Values["Channel"]);
+                Assert.StartsWith("devices['tuner-under-test'] on Terrestrial channel 21: ", entry.Message, StringComparison.Ordinal);
+            }
+        );
+    }
+
+    [Fact]
+    public void ADescramblerStartedAfreshWithoutBeingToldTheChannelKeepsNamingTheOneItHad()
+    {
+        (TransportStreamDescrambler descrambler, _, CapturingLogger<TransportStreamDescrambler> log) = Open(HeadHold.WhatIsHeld);
+        byte[] stream = new SyntheticScrambledStream().Pat((1, PmtPid)).Pmt(PmtPid, 1, EcmPid, [(VideoPid, null)]).Ecm(EcmPid, FirstEcm).Input;
+
+        using (IDescrambler afresh = descrambler.Afresh(HeadHold.WhatIsHeld)!)
+        {
+            afresh.Descramble(stream);
+        }
+
+        Assert.NotEmpty(Said(log));
     }
 
     private sealed class CardThatTakesItsTime(IConditionalAccess card, SteppedClock clock, TimeSpan takes, Func<int, bool> isSilentOn)

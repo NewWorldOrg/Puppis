@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
@@ -82,6 +84,44 @@ public sealed class TunerLedgerStoreLogTests : IDisposable
         Assert.Equal(LedgerRefusal.None, store.Save(Both(groundDisabled: true), [Terrestrial, Satellite]).Refusal);
 
         Assert.Equal(2, log.Saying("The tuner ledger was saved").Count);
+    }
+
+    [Fact]
+    public void ASavedLedgerThatIsNotThereYetLeavesNoLine()
+    {
+        File.Delete(path);
+
+        Assert.Null(Store().View().SavedHash);
+
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public void ASavedLedgerThatCannotBeReadIsWrittenOnceWithItsExceptionAndOnceMoreWhenItIsReadAgain()
+    {
+        TunerLedgerStore store = Store();
+        string good = File.ReadAllText(path);
+        File.WriteAllText(path, "{ not json at all");
+
+        Assert.Null(store.View().SavedHash);
+        Assert.Null(store.View().SavedHash);
+
+        CapturedLine unread = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, unread.Level);
+        Assert.StartsWith("The saved tuner ledger at {Path} could not be read,", unread.Template, StringComparison.Ordinal);
+        Assert.IsType<JsonException>(unread.Exception, exactMatch: false);
+        Assert.Equal(path, unread.Values["Path"]);
+
+        File.WriteAllText(path, good);
+
+        Assert.NotNull(store.View().SavedHash);
+        Assert.NotNull(store.View().SavedHash);
+
+        CapturedLine again = Assert.Single(log.Entries.Skip(1));
+        Assert.Equal(LogLevel.Information, again.Level);
+        Assert.Equal("The saved tuner ledger at {Path} is read again.", again.Template);
+        Assert.Null(again.Exception);
+        Assert.Equal(path, again.Values["Path"]);
     }
 
     [Fact]

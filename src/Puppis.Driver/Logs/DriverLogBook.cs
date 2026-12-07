@@ -113,6 +113,8 @@ public static class DriverLogging
         "Microsoft.AspNetCore.Routing",
     ];
 
+    public const string FrameworkCategories = "Microsoft";
+
     public static void Apply(ILoggingBuilder logging)
     {
         foreach (string category in WarningsOnly)
@@ -123,5 +125,15 @@ public static class DriverLogging
         logging.Services.AddSingleton<ILoggerProvider>(provider =>
             new DriverLogBookProvider(provider.GetRequiredService<DriverLogBook>())
         );
+    }
+
+    public static void ApplyToAServerOfItsOwn(ILoggingBuilder logging, DriverLogBook? book)
+    {
+        logging.AddFilter(FrameworkCategories, LogLevel.Warning);
+
+        if (book is not null)
+        {
+            logging.AddProvider(new DriverLogBookProvider(book));
+        }
     }
 }

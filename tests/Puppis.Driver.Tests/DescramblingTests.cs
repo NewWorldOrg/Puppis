@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
@@ -618,6 +620,62 @@ public sealed class DescramblersTests
     public void ADriverThatAsksNoCardHasNoneInHand()
     {
         Assert.Null(NoDescrambling.Instance.CardInHand);
+    }
+
+    [Fact]
+    public void ACardThatDoesNotAnswerIsHandedBackAsTheReasonToTheTunerThatAskedAndNoLineIsWrittenHere()
+    {
+        var log = new CapturingLogger<Descramblers>();
+        Descramblers descramblers = Descramblers.Over(() => new FakeSmartCardService(), log);
+
+        CardAnswer answer = descramblers.Ask(HeadHold.EveryProgramme, new TunedStream("tuner-a", "physical channel 27"));
+
+        Assert.Null(answer.Descrambler);
+        Assert.NotNull(answer.Unanswered);
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public void AReaderServiceThatRefusesIsTheReasonAndCarriesWhatItRefusedWith()
+    {
+        var refused = new SmartCardException("The smart-card service is not running.", SmartCardCodes.NoService);
+        Descramblers descramblers = Descramblers.Over(() => throw refused, logger: null);
+
+        CardAnswer answer = descramblers.Ask(HeadHold.EveryProgramme, TunedStream.Unnamed);
+
+        Assert.Null(answer.Descrambler);
+        Assert.Same(refused, answer.Unanswered!.InnerException);
+    }
+
+    [Fact]
+    public void ADriverWhoseCardDoesNotAnswerAsItStartsLeavesOneWarningThatCarriesTheReason()
+    {
+        var log = new CapturingLogger<Descramblers>();
+
+        Descramblers descramblers = Descramblers.Probe(() => new FakeSmartCardService(), log);
+
+        CapturedLine warning = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal(
+            "No card answered the reader when this driver started, so it asks again as each tuner opens and while one is being read.",
+            warning.Template
+        );
+        Assert.IsType<DescramblingException>(warning.Exception);
+        Assert.True(descramblers.Unscrambles);
+    }
+
+    [Fact]
+    public void ADriverWhoseCardAnswersAsItStartsSaysSoWithoutSayingWhichCard()
+    {
+        var log = new CapturingLogger<Descramblers>();
+        FakeSmartCardService service = FakeSmartCardService.WithOneCard(out FakeCardConnection _);
+
+        Descramblers.Probe(() => service, log);
+
+        CapturedLine line = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Information, line.Level);
+        Assert.Null(line.Exception);
+        Assert.DoesNotContain(Convert.ToHexString(SyntheticCardKeys.CardId), line.Message, StringComparison.OrdinalIgnoreCase);
     }
 }
 

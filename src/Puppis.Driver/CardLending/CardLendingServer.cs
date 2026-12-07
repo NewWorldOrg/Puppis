@@ -16,6 +16,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Ipc;
+using Puppis.Driver.Logs;
 
 namespace Puppis.Driver.CardLending;
 
@@ -60,6 +62,8 @@ public sealed class CardLendingServer : IHostedService, IDisposable
 
     private readonly TimeProvider time;
 
+    private readonly DriverLogBook? book;
+
     private WebApplication? app;
 
     private ITimer? sweeps;
@@ -68,7 +72,8 @@ public sealed class CardLendingServer : IHostedService, IDisposable
         LendingPlan plan,
         Func<IConditionalAccess> openCard,
         TimeProvider time,
-        ILogger? logger
+        ILogger? logger,
+        DriverLogBook? book = null
     )
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -77,6 +82,7 @@ public sealed class CardLendingServer : IHostedService, IDisposable
         this.plan = plan;
         this.logger = logger;
         this.time = time;
+        this.book = book;
         Lender = new CardLender(plan.Key, openCard, new CardLendingLimits(plan.Leases, plan.RoundTrip), time, logger);
     }
 
@@ -105,7 +111,7 @@ public sealed class CardLendingServer : IHostedService, IDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
-        builder.Logging.ClearProviders();
+        DriverLogging.ApplyToAServerOfItsOwn(builder.Logging, book);
         builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
         builder.WebHost.UseSockets(options =>
             options.CreateBoundListenSocket = endpoint => ListenSocket(endpoint, plan.HopLimit)
@@ -131,6 +137,7 @@ public sealed class CardLendingServer : IHostedService, IDisposable
         });
 
         WebApplication built = builder.Build();
+        EndpointBoundary.Guard(built, AnswerNothing);
         built.Use(Gate);
         built.MapPost(LendingProtocol.ChallengePath, ChallengeAsync);
         built.MapPost(LendingProtocol.LeasePath, LeaseAsync);
@@ -139,7 +146,19 @@ public sealed class CardLendingServer : IHostedService, IDisposable
         await built.StartAsync(cancellationToken);
         app = built;
         Bound = BoundEndPoint(built);
-        sweeps = time.CreateTimer(_ => CloseOverdue(), null, BetweenSweeps, BetweenSweeps);
+        sweeps = time.CreateTimer(
+            TimerBoundary.Around(
+                () => CloseOverdue(),
+                failed => logger?.LogError(
+                    failed,
+                    "Closing the connections to the lending port that had not borrowed failed; the next sweep, in {Milliseconds:0} ms, tries again.",
+                    BetweenSweeps.TotalMilliseconds
+                )
+            ),
+            null,
+            BetweenSweeps,
+            BetweenSweeps
+        );
 
         logger?.LogInformation(
             "This driver lends its card on {Address} to borrowers inside the household that hold the key, under the names {Names}.",
@@ -234,6 +253,13 @@ public sealed class CardLendingServer : IHostedService, IDisposable
         }
 
         return closed;
+    }
+
+    private static Task AnswerNothing(HttpContext context)
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+
+        return Task.CompletedTask;
     }
 
     private Task Gate(HttpContext context, RequestDelegate next)

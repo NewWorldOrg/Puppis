@@ -38,7 +38,11 @@ public sealed class TransportStreamDescrambler : IDescrambler
 
     private readonly IConditionalAccess card;
 
+    private const string OnTheTuner = "devices['{DeviceId}'] on {Channel}: ";
+
     private readonly ILogger? logger;
+
+    private readonly TunedStream tuned;
 
     private readonly int holdLimit;
 
@@ -96,7 +100,8 @@ public sealed class TransportStreamDescrambler : IDescrambler
         int holdLimit = LongestHold,
         HeadHold? hold = null,
         TimeProvider? time = null,
-        string cardKind = "local"
+        string cardKind = "local",
+        TunedStream? stream = null
     )
     {
         ArgumentNullException.ThrowIfNull(card);
@@ -108,6 +113,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
         this.hold = hold ?? HeadHold.EveryProgramme;
         this.time = time ?? TimeProvider.System;
         this.cardKind = cardKind;
+        tuned = stream ?? TunedStream.Unnamed;
         head = new HeadHoldTimes(this.time);
         map = new ProgramMap(card.CaSystemId);
         live = this.hold.Tables;
@@ -231,8 +237,6 @@ public sealed class TransportStreamDescrambler : IDescrambler
             return false;
         }
 
-        SayTheHeadGoesAsItStands(reached);
-
         byte[] tables = TablesInFront();
         ReportTheHead(met, reached, tables.Length / PacketLength);
         memoryToSettle = live is not null;
@@ -252,24 +256,6 @@ public sealed class TransportStreamDescrambler : IDescrambler
         }
 
         return HeadHolds.ReadsFromTheLock(hold) && head.SinceTheFirstByte >= LongestLiveHold ? TimeLimit : null;
-    }
-
-    private void SayTheHeadGoesAsItStands(string? reached)
-    {
-        if (reached is SizeLimit)
-        {
-            logger?.LogWarning(
-                "The head of the stream was held for {Bytes} bytes without every programme and ECM being read, so it is handed on as it stands.",
-                shelf.Length
-            );
-        }
-        else if (reached is not null)
-        {
-            logger?.LogWarning(
-                "The head of the stream was held for {Milliseconds:0.0} ms without every programme and ECM being read, so it is handed on as it stands.",
-                head.SinceTheFirstByte.TotalMilliseconds
-            );
-        }
     }
 
     private void NoteWhetherEveryProgrammeIsReadable(ByteShelf output, bool letGoForEveryProgramme = false)
@@ -633,7 +619,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
         {
             state.LastRefusal = answer.ReturnCode;
             logger?.LogWarning(
-                "The card would not unlock the ECM on PID 0x{Pid:X4} (return code 0x{Code:X4}), so what it covers stays scrambled until the ECM changes.",
+                OnTheTuner
+                    + "The card would not unlock the ECM on PID 0x{Pid:X4} (return code 0x{Code:X4}), so what it covers stays scrambled until the ECM changes.",
+                tuned.DeviceId,
+                tuned.Channel,
                 pid,
                 answer.ReturnCode
             );
@@ -655,7 +644,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
     {
         head.Answered();
         logger?.LogInformation(
-            "The first ECM, on PID 0x{Pid:X4}, was answered by the {Card} card in {Took:0.0} ms, {Since:0.0} ms after the first byte was received.",
+            OnTheTuner
+                + "The first ECM, on PID 0x{Pid:X4}, was answered by the {Card} card in {Took:0.0} ms, {Since:0.0} ms after the first byte was received.",
+            tuned.DeviceId,
+            tuned.Channel,
             pid,
             cardKind,
             took.TotalMilliseconds,
@@ -737,7 +729,11 @@ public sealed class TransportStreamDescrambler : IDescrambler
         if (report.Met is null)
         {
             logger.LogWarning(
-                "The head of the stream reached its {Limit} under the {Hold} hold, {Milliseconds:0.0} ms after the first byte was received, with this still missing: {Missing}.",
+                OnTheTuner
+                    + "The head of the stream, {Bytes} bytes, reached its {Limit} under the {Hold} hold, {Milliseconds:0.0} ms after the first byte was received, with this still missing: {Missing}.",
+                tuned.DeviceId,
+                tuned.Channel,
+                report.Bytes,
                 report.Limit,
                 HoldName,
                 report.HeldMilliseconds,
@@ -750,7 +746,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
         if (live is null)
         {
             logger.LogInformation(
-                "The head of the stream, {Bytes} bytes, was handed on {Milliseconds:0.0} ms after the first byte was received under the {Hold} hold because {Why}: {Times}.",
+                OnTheTuner
+                    + "The head of the stream, {Bytes} bytes, was handed on {Milliseconds:0.0} ms after the first byte was received under the {Hold} hold because {Why}: {Times}.",
+                tuned.DeviceId,
+                tuned.Channel,
                 report.Bytes,
                 report.HeldMilliseconds,
                 HoldName,
@@ -762,7 +761,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
         }
 
         logger.LogInformation(
-            "The head of the stream, {Bytes} bytes, was handed on {Milliseconds:0.0} ms after the first byte was received under the {Hold} hold because {Why}, {Memory}, and {TablePackets} packets of {Tables} were put in front of it: {Times}.",
+            OnTheTuner
+                + "The head of the stream, {Bytes} bytes, was handed on {Milliseconds:0.0} ms after the first byte was received under the {Hold} hold because {Why}, {Memory}, and {TablePackets} packets of {Tables} were put in front of it: {Times}.",
+            tuned.DeviceId,
+            tuned.Channel,
             report.Bytes,
             report.HeldMilliseconds,
             HoldName,
@@ -836,7 +838,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
         if (differences.Count is 0)
         {
             logger.LogInformation(
-                "The tables remembered for {Remembering} matched the PAT and the {Pmts} this stream carried.",
+                OnTheTuner
+                    + "The tables remembered for {Remembering} matched the PAT and the {Pmts} this stream carried.",
+                tuned.DeviceId,
+                tuned.Channel,
                 remembering,
                 service is null ? "PMTs" : "PMT"
             );
@@ -845,7 +850,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
         }
 
         logger.LogInformation(
-            "The tables remembered for {Remembering} differed from what this stream carried ({Differences}), so they were {Outcome}.",
+            OnTheTuner
+                + "The tables remembered for {Remembering} differed from what this stream carried ({Differences}), so they were {Outcome}.",
+            tuned.DeviceId,
+            tuned.Channel,
             remembering,
             string.Join("; ", differences),
             outcome
@@ -861,7 +869,10 @@ public sealed class TransportStreamDescrambler : IDescrambler
 
         headReported = true;
         logger.LogInformation(
-            "The head of the stream, {Bytes} bytes, was still held when {When}, {Milliseconds:0.0} ms after the first byte was received and {Idle:0.0} ms after the last, under the {Hold} hold, with this still missing: {Missing}; {Times}.",
+            OnTheTuner
+                + "The head of the stream, {Bytes} bytes, was still held when {When}, {Milliseconds:0.0} ms after the first byte was received and {Idle:0.0} ms after the last, under the {Hold} hold, with this still missing: {Missing}; {Times}.",
+            tuned.DeviceId,
+            tuned.Channel,
             shelf.Length,
             when,
             head.SinceTheFirstByte.TotalMilliseconds,
@@ -987,7 +998,9 @@ public sealed class TransportStreamDescrambler : IDescrambler
     private bool Answered(IEnumerable<int> ecmPids) =>
         ecmPids.All(ecm => ecms.TryGetValue(ecm, out EcmState? state) && state.Answered);
 
-    public IDescrambler? Afresh(HeadHold hold)
+    public IDescrambler? Afresh(HeadHold hold) => Afresh(hold, tuned);
+
+    public IDescrambler? Afresh(HeadHold hold, TunedStream stream)
     {
         lock (gate)
         {
@@ -997,7 +1010,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
             ReportAHeadStillHeld("the tuner was tuned to another channel");
         }
 
-        return new TransportStreamDescrambler(card, logger, holdLimit, hold, time, cardKind);
+        return new TransportStreamDescrambler(card, logger, holdLimit, hold, time, cardKind, stream);
     }
 
     public void Dispose()

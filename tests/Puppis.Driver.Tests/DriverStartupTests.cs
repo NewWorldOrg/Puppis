@@ -57,6 +57,78 @@ public sealed class DriverStartupTests
     }
 
     [Fact]
+    public void AConfigurationThatIsReadIsHandedOnAndNothingIsPrinted()
+    {
+        var writer = new StringWriter();
+        var usable = new DriverConfiguration(
+            "/run/carina/driver.sock",
+            [new OutputRootSettings("primary", "/srv/recordings")],
+            6,
+            new TunerSettings(TunerBackend.Fake),
+            [new DeviceSettings("adapter0", DeviceKind.Terrestrial)]
+        );
+
+        bool read = DriverStartup.TryReadConfiguration(
+            () => DriverConfigurationResult.Usable(usable),
+            writer,
+            "/etc/puppis/driver.json",
+            out DriverConfiguration? configuration,
+            out int exitCode
+        );
+
+        Assert.True(read);
+        Assert.Same(usable, configuration);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(writer.ToString());
+    }
+
+    [Fact]
+    public void AConfigurationWithProblemsEndsWithTheConfigurationExitCodeAndItsProblems()
+    {
+        var writer = new StringWriter();
+
+        bool read = DriverStartup.TryReadConfiguration(
+            () => DriverConfigurationResult.Unusable(TwoProblems),
+            writer,
+            "/etc/puppis/driver.json",
+            out DriverConfiguration? configuration,
+            out int exitCode
+        );
+
+        Assert.False(read);
+        Assert.Null(configuration);
+        Assert.Equal(DriverStartup.ConfigurationExitCode, exitCode);
+        Assert.All(TwoProblems, problem => Assert.Contains(problem, writer.ToString(), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFailureInsideTheReadingOfTheConfigurationIsPrintedWholeAndEndsWithTheExitCodeOfAnInternalFailure()
+    {
+        var writer = new StringWriter();
+
+        bool read = DriverStartup.TryReadConfiguration(
+            () => WhereItBroke(),
+            writer,
+            "/etc/puppis/driver.json",
+            out DriverConfiguration? configuration,
+            out int exitCode
+        );
+
+        Assert.False(read);
+        Assert.Null(configuration);
+        Assert.Equal(DriverStartup.StoppedEarlyExitCode, exitCode);
+        string written = writer.ToString();
+        Assert.Contains("/etc/puppis/driver.json", written, StringComparison.Ordinal);
+        Assert.Contains(typeof(InvalidOperationException).FullName!, written, StringComparison.Ordinal);
+        Assert.Contains("synthetic: the check itself failed", written, StringComparison.Ordinal);
+        Assert.Contains(nameof(WhereItBroke), written, StringComparison.Ordinal);
+        Assert.DoesNotContain("is not usable", written, StringComparison.Ordinal);
+    }
+
+    private static DriverConfigurationResult WhereItBroke() =>
+        throw new InvalidOperationException("synthetic: the check itself failed");
+
+    [Fact]
     public void AFailureOfTheHostIsPrintedWithItsTypeAndWhereItWasThrown()
     {
         var writer = new StringWriter();

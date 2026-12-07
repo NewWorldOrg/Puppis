@@ -966,12 +966,13 @@ public sealed class TunerSessionManager(
         logger.Log(
             LevelOfAFailedOpen(request.Purpose, error),
             error,
-            "The device {DeviceId} could not be opened on {Channel} for the {Purpose} session {SessionId} ({Refusal}); the request is refused.",
+            "The device {DeviceId} could not be opened on {Channel} for the {Purpose} session {SessionId} ({Refusal}) after {Stages}; the request is refused.",
             ticket.DeviceId,
             TuningKey.Of(request),
             SessionPurposeConverter.WireName(request.Purpose),
             request.SessionId.Value,
-            RefusalForTheOpen(ticket.DeviceId, request, error).Refusal
+            RefusalForTheOpen(ticket.DeviceId, request, error).Refusal,
+            StageTimes.CarriedBy(error) ?? "a time that was not measured"
         );
     }
 
@@ -1012,14 +1013,15 @@ public sealed class TunerSessionManager(
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
+            CloseAfterTheRetune(held, settings);
             logger.LogWarning(
                 failed,
-                "The device {DeviceId} could not be tuned to {Channel} while it was open, so it is closed and opened afresh for session {SessionId}.",
+                "The device {DeviceId} could not be tuned to {Channel} while it was open, so it was closed and is opened afresh for session {SessionId}; the attempt took {Stages}.",
                 settings.Id,
                 TuningKey.Of(request),
-                request.SessionId.Value
+                request.SessionId.Value,
+                StageTimes.CarriedBy(failed) ?? "a time that was not measured"
             );
-            CloseAfterTheRetune(held, settings);
 
             return deviceFactory.Create(settings, request.Tuning, request.Tune, hold, request.Purpose, stopping);
         }
@@ -2266,6 +2268,7 @@ public sealed class TunerSessionManager(
         RecheckPlan? plan = TryAgainOnceFaulted(ticket.DeviceId, fault);
 
         logger.LogWarning(
+            deviceFailure,
             "The device {DeviceId} failed while how well it receives was being measured, so it is not handed out until it opens again; {NextTry}",
             ticket.DeviceId,
             plan is null ? NotTriedAgain() : $"it is tried again at {plan.NextTryAt:O}."

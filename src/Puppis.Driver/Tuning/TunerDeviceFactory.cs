@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb;
 using Puppis.Driver.Tuning.Usb.Bridge;
@@ -79,6 +80,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
     private bool disposed;
     private readonly Dt295Keeper keeper = new();
     private readonly Lock opening = new();
+    private readonly LastingFailures slotsUnseen = new();
     private readonly TunerBackend backend;
     private readonly TimeProvider time;
     private readonly Lazy<IDvbSystemCalls> systemCalls;
@@ -237,7 +239,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
             retunable.Retune(channel, opening, stopping);
         }
 
-        through?.Retuned(hold);
+        through?.Retuned(hold, TunerOpening.ChannelName(channel));
 
         return held;
     }
@@ -298,7 +300,8 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
             pacing,
             logger,
             StandbyFor(device, path),
-            cancellationToken
+            cancellationToken,
+            device.Id ?? path
         );
     }
 
@@ -403,15 +406,9 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         if (!present)
         {
-            try
-            {
-                slots?.Absent(deviceId);
-                keeper.LetGo(deviceId);
-            }
-            catch (Exception failed) when (failed is not OutOfMemoryException)
-            {
-                logger?.LogWarning("devices['{DeviceId}']: letting go of the tuner that is gone failed: {Why}", deviceId, failed.GetType().Name);
-            }
+            slots?.Absent(deviceId);
+            keeper.LetGo(deviceId);
+            slotsUnseen.Passed(deviceId);
 
             return;
         }
@@ -423,21 +420,52 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         try
         {
-            string path = UsbPathOf(device);
-
-            if (usbHost.Value.ModelAt(path) != Dt295TunerDevice.Model)
-            {
-                slots.Absent(deviceId);
-
-                return;
-            }
-
-            slots.Present(deviceId, keeper.Holds(deviceId) || slots.Knows(deviceId) ? null : PeekAtTheSlot(path));
+            LookAtTheSlot(slots, device, deviceId);
         }
         catch (Exception failed) when (failed is DvbDeviceException or IOException or UnauthorizedAccessException)
         {
-            logger?.LogWarning("devices['{DeviceId}']: the tuner could not be looked at: {Why}", deviceId, failed.Message);
+            SayTheSlotCouldNotBeLookedAt(deviceId, failed);
+
+            return;
         }
+
+        if (slotsUnseen.Passed(deviceId))
+        {
+            logger?.LogInformation("devices['{DeviceId}']: whether the tuner holds a card can be looked at again.", deviceId);
+        }
+    }
+
+    private void LookAtTheSlot(SlotCards slots, DeviceSettings device, string deviceId)
+    {
+        string path = UsbPathOf(device);
+
+        if (usbHost.Value.ModelAt(path) != Dt295TunerDevice.Model)
+        {
+            slots.Absent(deviceId);
+
+            return;
+        }
+
+        slots.Present(deviceId, keeper.Holds(deviceId) || slots.Knows(deviceId) ? null : PeekAtTheSlot(path));
+    }
+
+    private void SayTheSlotCouldNotBeLookedAt(string deviceId, Exception failed)
+    {
+        if (!slotsUnseen.IsNew(deviceId, failed))
+        {
+            logger?.LogDebug(
+                "devices['{DeviceId}']: whether the tuner holds a card could still not be looked at, in the way already written.",
+                deviceId
+            );
+
+            return;
+        }
+
+        logger?.LogWarning(
+            failed,
+            "devices['{DeviceId}']: whether the tuner holds a card could not be looked at, so what was last known about its card slot stands; this is not written again until the failure changes or the slot can be looked at.",
+            deviceId
+        );
     }
 
     private bool? PeekAtTheSlot(string path)
@@ -540,9 +568,11 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                 stopping
             );
 
+        var stream = new TunedStream(deviceId, TunerOpening.ChannelName(channel));
+
         if (descramblers.Unscrambles && descramblers is not SlotCards)
         {
-            return ThroughTheCard(Start, hold, descramblers, deviceId);
+            return ThroughTheCard(Start, hold, descramblers, stream);
         }
 
         IDescramblerFactory slot;
@@ -565,14 +595,14 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         stages.Mark("card slot");
 
-        return ThroughTheCard(Start, hold, slot, deviceId);
+        return ThroughTheCard(Start, hold, slot, stream);
     }
 
     private Dt295Bridge OpenAfresh(string deviceId, string path, StageTimes? stages = null)
     {
         keeper.Admit(deviceId);
 
-        return Dt295Bridge.Open(usbHost.Value, path, pacing, logger, dt295Handler, stages);
+        return Dt295Bridge.Open(usbHost.Value, path, pacing, logger, dt295Handler, stages, deviceId);
     }
 
     private static void RequireTheDeclaredKind(DeviceSettings device, DvbChannel channel)
@@ -626,7 +656,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                 ),
             hold,
             Shared,
-            device.Id ?? path
+            new TunedStream(device.Id ?? path, TunerOpening.ChannelName(channel))
         );
     }
 
@@ -686,13 +716,11 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
     )
     {
         DvbDevicePaths paths = PathsOf(device);
+        DvbChannel channel = DvbTuneRequest.Resolve(tune, tuning);
 
         return ThroughTheCard(
             () =>
-            {
-                DvbChannel channel = DvbTuneRequest.Resolve(tune, tuning);
-
-                return DvbTunerDevice.Open(
+                DvbTunerDevice.Open(
                     systemCalls.Value,
                     time,
                     paths,
@@ -702,11 +730,10 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
                     stopping,
                     logger,
                     new TunerOpening(device.Id ?? paths.Frontend, device.Kind, channel, purpose)
-                );
-            },
+                ),
             hold,
             Shared,
-            device.Id ?? paths.Frontend
+            new TunedStream(device.Id ?? paths.Frontend, TunerOpening.ChannelName(channel))
         );
     }
 
@@ -714,16 +741,16 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         Func<ITunerDevice> open,
         HeadHold hold,
         IDescramblerFactory cards,
-        string deviceId
+        TunedStream stream
     )
     {
         long started = Stopwatch.GetTimestamp();
         long began = time.GetTimestamp();
         long cardAnswered = began;
-        Task<IDescrambler?>? asking = cards.Unscrambles
+        Task<CardAnswer>? asking = cards.Unscrambles
             ? Task.Run(() =>
             {
-                IDescrambler? answered = cards.Open(hold);
+                CardAnswer answered = cards.Ask(hold, stream);
                 Volatile.Write(ref cardAnswered, time.GetTimestamp());
 
                 return answered;
@@ -749,11 +776,11 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         TimeSpan tuned = Stopwatch.GetElapsedTime(started);
         TimeSpan tunerOpen = time.GetElapsedTime(began);
-        IDescrambler? descrambler;
+        CardAnswer card;
 
         try
         {
-            descrambler = asking.GetAwaiter().GetResult();
+            card = asking.GetAwaiter().GetResult();
         }
         catch
         {
@@ -762,14 +789,28 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
             throw;
         }
 
-        logger?.LogInformation(
-            "The tuner was open after {Tuned:0.000} s and the card was in hand after {Card:0.000} s.",
-            tuned.TotalSeconds,
-            Stopwatch.GetElapsedTime(started).TotalSeconds
-        );
-        ReportTheCard(deviceId, tunerOpen, time.GetElapsedTime(began, Volatile.Read(ref cardAnswered)), descrambler);
+        DescramblingTunerDevice through = Unscrambling(opened, card, cards, hold, stream);
 
-        return Unscrambling(opened, descrambler, cards, hold, deviceId);
+        try
+        {
+            logger?.LogInformation(
+                "devices['{DeviceId}'] on {Channel}: The tuner was open after {Tuned:0.000} s and the card was in hand after {Card:0.000} s.",
+                stream.DeviceId,
+                stream.Channel,
+                tuned.TotalSeconds,
+                Stopwatch.GetElapsedTime(started).TotalSeconds
+            );
+            ReportTheCard(stream.DeviceId, tunerOpen, time.GetElapsedTime(began, Volatile.Read(ref cardAnswered)), card.Descrambler);
+            SayNoCardAnswered(card, stream);
+        }
+        catch
+        {
+            through.Dispose();
+
+            throw;
+        }
+
+        return through;
     }
 
     private void ReportTheCard(string deviceId, TimeSpan tuned, TimeSpan card, IDescrambler? descrambler) =>
@@ -782,13 +823,13 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
             descrambler is null ? "no card answered" : "a card answered"
         );
 
-    private static void LetGoOnceAnswered(Task<IDescrambler?>? asking) =>
+    private static void LetGoOnceAnswered(Task<CardAnswer>? asking) =>
         asking?.ContinueWith(
             static answered =>
             {
                 if (answered.IsCompletedSuccessfully)
                 {
-                    answered.Result?.Dispose();
+                    answered.Result.Descrambler?.Dispose();
                 }
                 else
                 {
@@ -802,30 +843,48 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
     private IDescramblerFactory Shared => descramblers is SlotCards ? NoDescrambling.Instance : descramblers;
 
-    private ITunerDevice Unscrambling(
+    private DescramblingTunerDevice Unscrambling(
         ITunerDevice opened,
-        IDescrambler? descrambler,
+        CardAnswer card,
         IDescramblerFactory cards,
         HeadHold hold,
-        string deviceId
+        TunedStream stream
     )
     {
-        if (descrambler is null)
-        {
-            logger?.LogWarning(
-                "No card answered the reader as this tuner opened, so what it carries stays scrambled until one does; the card is asked for again while the tuner is read."
-            );
-        }
-
         try
         {
-            return new DescramblingTunerDevice(opened, descrambler, cards, time, logger, hold, deviceId);
+            return new DescramblingTunerDevice(
+                opened,
+                card.Descrambler,
+                cards,
+                time,
+                logger,
+                hold,
+                stream.DeviceId,
+                stream.Channel,
+                card.Unanswered
+            );
         }
         catch
         {
-            descrambler?.Dispose();
+            card.Descrambler?.Dispose();
 
             throw;
         }
+    }
+
+    private void SayNoCardAnswered(CardAnswer card, TunedStream stream)
+    {
+        if (card.Descrambler is not null)
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            card.Unanswered,
+            "devices['{DeviceId}'] on {Channel}: No card answered the reader as this tuner opened, so what it carries stays scrambled until one does; the card is asked for again while the tuner is read.",
+            stream.DeviceId,
+            stream.Channel
+        );
     }
 }

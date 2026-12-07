@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
@@ -12,6 +14,10 @@ public sealed class TunerLedgerStore(
 )
 {
     private readonly Lock gate = new();
+
+    private readonly Lock reading = new();
+
+    private bool unreadable;
 
     public string LoadedHash { get; } = TunerLedger.Fingerprint(configuration.Devices);
 
@@ -197,13 +203,59 @@ public sealed class TunerLedgerStore(
             return null;
         }
 
+        DriverConfiguration? saved;
+
         try
         {
-            return DriverConfigurationReader.Parse(File.ReadAllText(path));
+            saved = DriverConfigurationReader.Parse(File.ReadAllText(path));
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            SayTheSavedLedgerCannotBeRead(error);
+
+            return null;
+        }
+
+        SayTheSavedLedgerIsReadAgain();
+
+        return saved;
+    }
+
+    private void SayTheSavedLedgerCannotBeRead(Exception error)
+    {
+        lock (reading)
+        {
+            if (unreadable)
+            {
+                return;
+            }
+
+            unreadable = true;
+        }
+
+        logger?.LogWarning(
+            error,
+            "The saved tuner ledger at {Path} could not be read, so the ledger loaded at startup is used and the next save writes over what is there; this is not written again until it has been read.",
+            path
+        );
+    }
+
+    private void SayTheSavedLedgerIsReadAgain()
+    {
+        lock (reading)
+        {
+            if (!unreadable)
+            {
+                return;
+            }
+
+            unreadable = false;
+        }
+
+        logger?.LogInformation("The saved tuner ledger at {Path} is read again.", path);
     }
 }

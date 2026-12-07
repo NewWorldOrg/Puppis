@@ -13,8 +13,8 @@ public enum TuningFailure
     LockedWithoutData = 3,
 }
 
-public sealed class DvbDeviceException(string message, TuningFailure failure, int error = 0)
-    : Exception(message)
+public sealed class DvbDeviceException(string message, TuningFailure failure, int error = 0, Exception? cause = null)
+    : Exception(message, cause)
 {
     public TuningFailure Failure { get; } = failure;
 
@@ -36,6 +36,9 @@ public static class DvbFailure
 {
     public static DvbDeviceException Refused(string what) =>
         new(what, TuningFailure.Unspecified);
+
+    public static DvbDeviceException Refused(string what, Exception cause) =>
+        new(what, TuningFailure.Unspecified, cause: cause);
 
     public static DvbDeviceException NoLock(string what) => new(what, TuningFailure.NoLock);
 

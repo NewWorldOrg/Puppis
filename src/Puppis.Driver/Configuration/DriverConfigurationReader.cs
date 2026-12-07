@@ -166,20 +166,8 @@ public static class DriverConfigurationReader
         }
     }
 
-    public static DriverConfiguration? Parse(string json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize(
-                json,
-                DriverConfigurationJsonContext.Default.DriverConfiguration
-            );
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+    public static DriverConfiguration? Parse(string json) =>
+        JsonSerializer.Deserialize(json, DriverConfigurationJsonContext.Default.DriverConfiguration);
 
     public static DriverConfigurationResult Read(string json)
     {
@@ -201,15 +189,7 @@ public static class DriverConfigurationReader
             return Failed("file: the configuration is empty.");
         }
 
-        List<string> problems;
-        try
-        {
-            problems = [.. FindUnknownKeys(json), .. Validate(configuration)];
-        }
-        catch (Exception error)
-        {
-            return Failed($"file: the configuration could not be checked: {error.Message}");
-        }
+        List<string> problems = [.. FindUnknownKeys(json), .. Validate(configuration)];
 
         return problems.Count is 0
             ? DriverConfigurationResult.Usable(configuration)
@@ -603,7 +583,16 @@ public static class DriverConfigurationReader
             return false;
         }
 
-        string resolved = ResolveLinks(value!);
+        string resolved;
+
+        try
+        {
+            resolved = ResolveLinks(value!);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
 
         return resolved.StartsWith(root, StringComparison.Ordinal)
             && resolved.Length > root.Length;

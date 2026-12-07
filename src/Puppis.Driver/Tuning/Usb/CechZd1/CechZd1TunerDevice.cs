@@ -32,6 +32,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
     private readonly byte[] transfer = new byte[TransportCapture.TransferBytes];
     private IUsbBulkReader reader;
     private ILogger? logger;
+    private string deviceId;
     private bool broken;
     private long opened;
     private long hertz;
@@ -54,6 +55,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         this.pacing = pacing;
         this.bytePatience = bytePatience;
         this.standby = standby;
+        deviceId = usb.Path;
     }
 
     public long Overflows => unpacker.Realignments;
@@ -85,27 +87,29 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
     )
     {
         Recognise(host, path);
-        string what = opening?.On(Hardware) ?? $"{path} on {hertz / 1000} kHz";
+        var named = new Naming(opening?.DeviceId ?? path, opening?.On(Hardware) ?? $"{path} on {hertz / 1000} kHz");
 
         if (standby?.Take(path) is { } kept)
         {
             try
             {
-                return WakeAndTune(kept, hertz, pacing, bytePatience, logger, standby, what, stopping);
+                return WakeAndTune(kept, hertz, pacing, bytePatience, logger, standby, named, stopping);
             }
             catch (DvbDeviceException fault)
             {
                 logger?.LogWarning(
                     fault,
-                    "{Path}: the tuner kept open since the last session did not lock, so it is started afresh.",
-                    path
+                    "devices['{DeviceId}'] at {Path}: the tuner kept open since the last session did not lock, so it is started afresh; the attempt took {Stages}.",
+                    named.DeviceId,
+                    path,
+                    StageTimes.CarriedBy(fault) ?? "a time that was not measured"
                 );
             }
         }
 
         stopping.ThrowIfCancellationRequested();
 
-        return StartAndTune(host, path, hertz, pacing, bytePatience, logger, standby, what, stopping);
+        return StartAndTune(host, path, hertz, pacing, bytePatience, logger, standby, named, stopping);
     }
 
     public static void OpenAndClose(IUsbHost host, string path, CechZd1Standby? standby = null)
@@ -130,7 +134,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         TimeSpan bytePatience,
         ILogger? logger,
         CechZd1Standby? standby,
-        string what,
+        Naming named,
         CancellationToken stopping
     )
     {
@@ -151,13 +155,11 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             stages.Mark("frontend");
             var kept = new CechZd1Standby.KeptTuner(path, usb, memory, frontend, new TransportCapture(memory));
 
-            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "started", what, stopping);
+            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "started", named, stopping);
         }
         catch (Exception failed) when (failed is not OperationCanceledException || frontend is null)
         {
-            Quietly(() => frontend?.Sleep());
-            Quietly(() => frontend?.Demodulator.LedGreen());
-            usb.Dispose();
+            SleepAndRelease(frontend, usb);
 
             throw;
         }
@@ -170,7 +172,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         TimeSpan bytePatience,
         ILogger? logger,
         CechZd1Standby standby,
-        string what,
+        Naming named,
         CancellationToken stopping
     )
     {
@@ -178,15 +180,29 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
 
         try
         {
-            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "woken", what, stopping);
+            return Tune(kept, hertz, pacing, bytePatience, logger, standby, stages, "woken", named, stopping);
         }
         catch (Exception failed) when (failed is not OperationCanceledException)
         {
-            Quietly(kept.Frontend.Sleep);
-            Quietly(() => kept.Frontend.Demodulator.LedGreen());
-            kept.Usb.Dispose();
+            SleepAndRelease(kept.Frontend, kept.Usb);
 
             throw;
+        }
+    }
+
+    internal static void SleepAndRelease(CechZd1Frontend? frontend, TurnTakingConnection usb)
+    {
+        try
+        {
+            if (frontend is not null)
+            {
+                Quietly(frontend.Sleep);
+                Quietly(() => frontend.Demodulator.LedGreen());
+            }
+        }
+        finally
+        {
+            usb.Dispose();
         }
     }
 
@@ -199,23 +215,26 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         CechZd1Standby? standby,
         OpeningStages stages,
         string how,
-        string what,
+        Naming named,
         CancellationToken stopping
     )
     {
+        string what = named.Opening;
         StopIfNobodyWaits(kept, standby, stopping, what, prepared: false);
         kept.Capture.Prepare();
         stages.Mark("capture");
         var tune = new StageTimes(kept.Frontend.Pacing.Clock);
         tune.Count(() => kept.Memory.Requests, kept.Frontend.Pacing);
 
-        if (TuneOrSayWhy(kept, hertz, tune, logger, what) is SearchOutcome.Failed)
+        if (TuneOrCarryTheStages(kept, hertz, tune) is SearchOutcome.Failed)
         {
-            logger?.LogInformation("{Opening}: the tune that did not lock took {Stages}.", what, tune);
-
-            throw DvbFailure.NoLock(
+            DvbDeviceException unlocked = DvbFailure.NoLock(
                 $"{kept.Path}: the demodulator did not synchronise on {hertz / 1000} kHz. Nothing was received, so no bytes will follow."
             );
+            StageTimes.Carry(unlocked, tune);
+            logger?.LogInformation("{Opening}: the tune that did not lock took {Stages}.", what, tune);
+
+            throw unlocked;
         }
 
         stages.Mark("tune");
@@ -229,6 +248,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         stages.Mark("start");
         var device = new CechZd1TunerDevice(kept, reader, pacing, bytePatience, standby);
         device.logger = logger;
+        device.deviceId = named.DeviceId;
         device.opened = stages.Started;
         device.hertz = hertz;
         device.Report(logger, hertz, stages, how);
@@ -250,11 +270,21 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             return;
         }
 
-        if (prepared && !Quietly(kept.Capture.Stop))
+        bool stopped = false;
+
+        try
         {
-            kept.Usb.Dispose();
+            stopped = !prepared || Quietly(kept.Capture.Stop);
         }
-        else
+        finally
+        {
+            if (!stopped)
+            {
+                kept.Usb.Dispose();
+            }
+        }
+
+        if (stopped)
         {
             Rest(kept, standby);
         }
@@ -262,37 +292,39 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         throw new OperationCanceledException($"{what}: stopped, as nobody waits for it any more.", stopping);
     }
 
-    private static SearchOutcome TuneOrSayWhy(
-        CechZd1Standby.KeptTuner kept,
-        long hertz,
-        StageTimes tune,
-        ILogger? logger,
-        string what
-    )
+    private static SearchOutcome TuneOrCarryTheStages(CechZd1Standby.KeptTuner kept, long hertz, StageTimes tune)
     {
         try
         {
             return kept.Frontend.Tune(hertz, tune);
         }
-        catch (DvbDeviceException)
+        catch (DvbDeviceException failed)
         {
-            logger?.LogInformation("{Opening}: the tune that was given up took {Stages}.", what, tune);
+            StageTimes.Carry(failed, tune);
 
             throw;
         }
     }
 
-    internal static void Rest(CechZd1Standby.KeptTuner kept, CechZd1Standby? standby)
+    internal static void Rest(CechZd1Standby.KeptTuner kept, CechZd1Standby? standby, List<Exception>? failures = null)
     {
-        bool asleep = Quietly(() => kept.Frontend.Demodulator.LedGreen()) & Quietly(kept.Frontend.Sleep);
+        bool asleep = false;
+
+        try
+        {
+            asleep = Quietly(() => kept.Frontend.Demodulator.LedGreen(), failures) & Quietly(kept.Frontend.Sleep, failures);
+        }
+        finally
+        {
+            if (!asleep || standby is null)
+            {
+                kept.Usb.Dispose();
+            }
+        }
 
         if (asleep && standby is not null)
         {
             standby.Keep(kept);
-        }
-        else
-        {
-            kept.Usb.Dispose();
         }
     }
 
@@ -325,7 +357,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             var tune = new StageTimes(frontend.Pacing.Clock);
             tune.Count(() => kept.Memory.Requests, frontend.Pacing);
 
-            if (TuneOrSayWhy(kept, next, tune, logger, what) is SearchOutcome.Failed)
+            if (TuneOrCarryTheStages(kept, next, tune) is SearchOutcome.Failed)
             {
                 logger?.LogInformation("{Opening}: tuning again did not lock and took {Stages}.", what, tune);
 
@@ -397,22 +429,60 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
 
         closed = true;
         long began = Stopwatch.GetTimestamp();
-        bool stopped = Quietly(capture.Stop) & Quietly(reader.Dispose);
+        List<Exception> failures = [];
+        bool letGo = false;
+
+        try
+        {
+            StopAndRestOrClose(failures);
+            letGo = true;
+        }
+        finally
+        {
+            if (!letGo)
+            {
+                usb.Dispose();
+            }
+        }
+
+        SayWhatWouldNotStop(failures);
+        logger?.LogInformation(
+            "devices['{DeviceId}'] at {Path}: closing took {Milliseconds:0} ms; the tuner is {State}.",
+            deviceId,
+            usb.Path,
+            Stopwatch.GetElapsedTime(began).TotalMilliseconds,
+            standby?.Holds(usb.Path) is true ? "kept asleep for the next session" : "closed"
+        );
+    }
+
+    private void StopAndRestOrClose(List<Exception> failures)
+    {
+        bool stopped = Quietly(capture.Stop, failures) & Quietly(reader.Dispose, failures);
 
         if (stopped && !broken)
         {
-            Rest(kept, standby);
+            Rest(kept, standby, failures);
         }
         else
         {
             usb.Dispose();
         }
+    }
 
-        logger?.LogInformation(
-            "{Path}: closing took {Milliseconds:0} ms; the tuner is {State}.",
-            usb.Path,
-            Stopwatch.GetElapsedTime(began).TotalMilliseconds,
-            standby?.Holds(usb.Path) is true ? "kept asleep for the next session" : "closed"
+    private void SayWhatWouldNotStop(List<Exception> failures)
+    {
+        if (failures.Count is 0)
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            failures.Count is 1
+                ? failures[0]
+                : new AggregateException("More than one step failed; every step was still run.", failures),
+            "devices['{DeviceId}'] at {Path}: the tuner could not be stopped and put to sleep as it was closed, so it is closed rather than kept asleep for the next session.",
+            deviceId,
+            usb.Path
         );
     }
 
@@ -465,7 +535,8 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
 
         firstBytesReported = true;
         logger?.LogInformation(
-            "{Path}: the first bulk read, {Bytes} bytes, arrived {Seconds:0.000} s after the tuner was opened.",
+            "devices['{DeviceId}'] at {Path}: the first bulk read, {Bytes} bytes, arrived {Seconds:0.000} s after the tuner was opened.",
+            deviceId,
             usb.Path,
             arrived,
             Stopwatch.GetElapsedTime(opened).TotalSeconds
@@ -479,15 +550,26 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             return;
         }
 
-        logger.LogInformation("{Path}: {How} and tuned in {Stages}.", usb.Path, how, stages);
+        logger.LogInformation(
+            "devices['{DeviceId}'] at {Path}: {How} and tuned in {Stages}.",
+            deviceId,
+            usb.Path,
+            how,
+            stages
+        );
 
-        SignalRegisters registers = frontend.ReadSignal();
+        if (SignalForTheLine(logger, hertz) is not { } registers)
+        {
+            return;
+        }
+
         double? decibels = CechZd1Signal.Decibels(
             CechZd1Signal.Expand(registers.Signal),
             CechZd1Signal.Expand(registers.Noise)
         );
         logger.LogInformation(
-            "{Path} locked on {Kilohertz} kHz: status 0x{Status:X4}, signal {Strength:0.0} dBm, C/N {CarrierToNoise:0.0} dB.",
+            "devices['{DeviceId}'] at {Path} locked on {Kilohertz} kHz: status 0x{Status:X4}, signal {Strength:0.0} dBm, C/N {CarrierToNoise:0.0} dB.",
+            deviceId,
             usb.Path,
             hertz / 1000,
             registers.StatusAfter,
@@ -496,7 +578,27 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         );
     }
 
-    internal static bool Quietly(Action action)
+    private SignalRegisters? SignalForTheLine(ILogger logger, long hertz)
+    {
+        try
+        {
+            return frontend.ReadSignal();
+        }
+        catch (DvbDeviceException unread)
+        {
+            logger.LogWarning(
+                unread,
+                "devices['{DeviceId}'] at {Path} is tuned to {Kilohertz} kHz, and its signal could not be read for the line that says how it locked; the tuner is used as it is.",
+                deviceId,
+                usb.Path,
+                hertz / 1000
+            );
+
+            return null;
+        }
+    }
+
+    internal static bool Quietly(Action action, List<Exception>? failures = null)
     {
         try
         {
@@ -504,15 +606,15 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
 
             return true;
         }
-        catch (DvbDeviceException)
+        catch (Exception failed) when (failed is DvbDeviceException or ObjectDisposedException)
         {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
+            failures?.Add(failed);
+
             return false;
         }
     }
+
+    private sealed record Naming(string DeviceId, string Opening);
 }
 
 internal sealed class OpeningStages(long started, BridgeMemory memory)

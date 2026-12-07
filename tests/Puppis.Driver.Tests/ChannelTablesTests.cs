@@ -135,7 +135,7 @@ public sealed class ChannelTablesTests
         }
 
         Assert.Equal(
-            "Information The head of the stream, 1316 bytes, was handed on 0.0 ms after the first byte was received under the live hold because the every-programme condition was met, with no tables remembered from an earlier opening, and 3 packets of the PAT and every PMT were put in front of it: PAT after 0.0 ms, first PMT naming an ECM PID after 0.0 ms, first ECM after 0.0 ms, first answer from the card after 0.0 ms.",
+            "Information devices['tuner-under-test'] on Terrestrial channel 13: The head of the stream, 1316 bytes, was handed on 0.0 ms after the first byte was received under the live hold because the every-programme condition was met, with no tables remembered from an earlier opening, and 3 packets of the PAT and every PMT were put in front of it: PAT after 0.0 ms, first PMT naming an ECM PID after 0.0 ms, first ECM after 0.0 ms, first answer from the card after 0.0 ms.",
             Assert.Single(firstLog.Lines, line => line.Contains("The head of the stream", StringComparison.Ordinal))
         );
         Assert.Contains(
@@ -144,7 +144,7 @@ public sealed class ChannelTablesTests
             StringComparison.Ordinal
         );
         Assert.Equal(
-            "Information The tables remembered for Terrestrial channel 13 matched the PAT and the PMTs this stream carried.",
+            "Information devices['tuner-under-test'] on Terrestrial channel 13: The tables remembered for Terrestrial channel 13 matched the PAT and the PMTs this stream carried.",
             secondLog.Lines.Last()
         );
     }
@@ -200,7 +200,8 @@ public sealed class ChannelTablesTests
             ConditionalAccessCard.Open(service),
             log,
             hold: HeadHolds.For(SessionPurpose.Live, new TuningRequest(TunerKind.Terrestrial, Channel), memory),
-            time: new SteppedClock(UsbTestSupport.Start)
+            time: new SteppedClock(UsbTestSupport.Start),
+            stream: new TunedStream("tuner-under-test", "Terrestrial channel 13")
         );
     }
 }

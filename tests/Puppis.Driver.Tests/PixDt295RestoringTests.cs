@@ -291,12 +291,66 @@ public sealed class SlotCardsTests
         var logger = new CapturingLogger<TunerDeviceFactory>();
         var slots = new SlotCards(null);
         (DevicePacing pacing, _, _) = UsbTestSupport.Pacing();
-        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(new IOException("bus gone")), pacing, slots, logger: logger);
+        var gone = new IOException("bus gone");
+        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(gone), pacing, slots, logger: logger);
 
         factory.Looked(Tuner, present: true);
 
         Assert.False(Claims(slots));
-        Assert.Contains(logger.Lines, line => line.StartsWith("Warning", StringComparison.Ordinal));
+        CapturedLine unseen = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, unseen.Level);
+        Assert.Same(gone, unseen.Exception);
+        Assert.Equal("usb1-2", unseen.Values["DeviceId"]);
+        Assert.StartsWith("devices['{DeviceId}']: whether the tuner holds a card could not be looked at,", unseen.Template, StringComparison.Ordinal);
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ACardSlotThatKeepsFailingToBeLookedAtIsWrittenOnceAndOnceMoreWhenItCanBeLookedAtAgain()
+    {
+        var logger = new CapturingLogger<TunerDeviceFactory>();
+        var slots = new SlotCards(null);
+        (DevicePacing pacing, _, _) = UsbTestSupport.Pacing();
+        var host = new SometimesUnreadableHost { Failure = new IOException("bus gone") };
+        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), host, pacing, slots, logger: logger);
+
+        factory.Looked(Tuner, present: true);
+        factory.Looked(Tuner, present: true);
+        factory.Looked(Tuner, present: true);
+
+        Assert.Equal([LogLevel.Warning, LogLevel.Debug, LogLevel.Debug], logger.Entries.Select(entry => entry.Level));
+        Assert.Null(logger.Entries[1].Exception);
+        Assert.All(logger.Entries, entry => Assert.Equal("usb1-2", entry.Values["DeviceId"]));
+
+        host.Failure = null;
+        factory.Looked(Tuner, present: true);
+        factory.Looked(Tuner, present: true);
+
+        Assert.Equal(4, logger.Entries.Count);
+        Assert.Equal(LogLevel.Information, logger.Entries[3].Level);
+        Assert.Equal("devices['{DeviceId}']: whether the tuner holds a card can be looked at again.", logger.Entries[3].Template);
+        Assert.Equal("usb1-2", logger.Entries[3].Values["DeviceId"]);
+
+        host.Failure = new UnauthorizedAccessException("no access to the bus");
+        factory.Looked(Tuner, present: true);
+
+        Assert.Equal(LogLevel.Warning, logger.Entries[^1].Level);
+        Assert.Same(host.Failure, logger.Entries[^1].Exception);
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ALookThatFailsInAWayNothingForesawIsLeftToWhoeverAskedForTheLook()
+    {
+        var logger = new CapturingLogger<TunerDeviceFactory>();
+        var slots = new SlotCards(null);
+        (DevicePacing pacing, _, _) = UsbTestSupport.Pacing();
+        var broken = new InvalidOperationException("synthetic: the bus was in a state nothing foresaw");
+        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(broken), pacing, slots, logger: logger);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => factory.Looked(Tuner, present: true)));
+
+        Assert.Empty(logger.Entries);
         factory.Dispose();
     }
 
@@ -331,6 +385,17 @@ public sealed class SlotCardsTests
         Assert.NotNull(open.LastAnsweredAt);
         Assert.Equal(SyntheticCardKeys.CaSystemId, slots.CardInHand!.CaSystemId);
         factory.Dispose();
+    }
+
+    private sealed class SometimesUnreadableHost : IUsbHost
+    {
+        public Exception? Failure { get; set; }
+
+        public IReadOnlyList<UsbDeviceNode> List() => Failure is null ? [] : throw Failure;
+
+        public UsbModel ModelAt(string path) => Failure is null ? new UsbModel(0x0000, 0x0000) : throw Failure;
+
+        public IUsbConnection Open(string path, byte interfaceNumber) => throw Failure ?? new IOException("nothing is opened here");
     }
 
     private sealed class UnreadableHost(Exception failure) : IUsbHost
