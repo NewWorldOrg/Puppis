@@ -33,6 +33,10 @@ public sealed class IdleReceptionMeasurer(
 
     public static readonly TimeSpan LooksEvery = TimeSpan.FromSeconds(5);
 
+    private const string Looking = "looking";
+
+    private const string Starting = "starting";
+
     private readonly bool enabled = configuration.Tuner?.MeasureWhileIdle ?? TunerSettings.DefaultMeasureWhileIdle;
     private readonly TimeSpan readingGap = betweenReadings ?? BetweenReadings;
     private readonly TimeSpan rest = restBeforeMeasuring ?? RestBeforeMeasuring;
@@ -41,6 +45,7 @@ public sealed class IdleReceptionMeasurer(
     private readonly Lock gate = new();
     private readonly Dictionary<string, DateTimeOffset> couldNotBeOpened = new(StringComparer.Ordinal);
     private readonly HashSet<string> gaveNoReadings = new(StringComparer.Ordinal);
+    private readonly LastingFailures failing = new();
     private readonly CancellationTokenSource stopRequested = new();
     private ITimer? timer;
     private Task running = Task.CompletedTask;
@@ -67,10 +72,7 @@ public sealed class IdleReceptionMeasurer(
         }
 
         timer = clock.CreateTimer(
-            TimerBoundary.Around(
-                () => StartMeasuringIfSomethingIsDue(clock.GetUtcNow()),
-                failed => logger.LogError(failed, "Looking for an idle tuner to measure failed; the next look tries again.")
-            ),
+            TimerBoundary.Around(() => StartMeasuringIfSomethingIsDue(clock.GetUtcNow()), SayLookingFailed),
             null,
             looking,
             looking
@@ -81,7 +83,15 @@ public sealed class IdleReceptionMeasurer(
 
     private void StartMeasuringIfSomethingIsDue(DateTimeOffset now)
     {
-        if (!MayTakeTheTurn(now) || !Due(now).Any())
+        if (!MayTakeTheTurn(now))
+        {
+            return;
+        }
+
+        bool due = Due(now).Any();
+        SayLookingPasses();
+
+        if (!due)
         {
             return;
         }
@@ -103,11 +113,62 @@ public sealed class IdleReceptionMeasurer(
         }
     }
 
+    private void SayLookingFailed(Exception failed)
+    {
+        if (!failing.IsNew(Looking, failed))
+        {
+            logger.LogDebug("Looking for an idle tuner to measure failed again in the way already written.");
+
+            return;
+        }
+
+        logger.LogError(
+            failed,
+            "Looking for an idle tuner to measure failed in a way nothing foresaw; it is looked for again every {Seconds:0} s, without another line until the failure changes or a look passes.",
+            looking.TotalSeconds
+        );
+    }
+
+    private void SayLookingPasses()
+    {
+        if (failing.Passed(Looking))
+        {
+            logger.LogInformation("Looking for an idle tuner to measure passes again.");
+        }
+    }
+
     private void MeasureQuietly() =>
         TimerBoundary.Run(
-            () => MeasureIfDue(),
-            failed => logger.LogError(failed, "Measuring an idle tuner failed in a way nothing foresaw; the next look tries again.")
+            () =>
+            {
+                MeasureIfDue();
+                SayStartingPasses();
+            },
+            SayStartingFailed
         );
+
+    private void SayStartingFailed(Exception failed)
+    {
+        if (!failing.IsNew(Starting, failed))
+        {
+            logger.LogDebug("Starting to measure an idle tuner failed again in the way already written.");
+
+            return;
+        }
+
+        logger.LogError(
+            failed,
+            "Starting to measure an idle tuner failed in a way nothing foresaw; it is tried again at every look, without another line until the failure changes or a start passes."
+        );
+    }
+
+    private void SayStartingPasses()
+    {
+        if (failing.Passed(Starting))
+        {
+            logger.LogInformation("Starting to measure an idle tuner passes again.");
+        }
+    }
 
     public IdleMeasurement? MeasureIfDue()
     {
@@ -160,11 +221,37 @@ public sealed class IdleReceptionMeasurer(
         {
             if (manager.BeginMeasuring(device.Id!, channel) is { } ticket)
             {
-                return Measure(device, channel, tune, ticket);
+                return MeasureOrLeaveItAlone(device, channel, tune, ticket);
             }
         }
 
         return null;
+    }
+
+    private IdleMeasurement MeasureOrLeaveItAlone(DeviceSettings device, TuningKey channel, TuneParams tune, MeasuringTicket ticket)
+    {
+        try
+        {
+            return Measure(device, channel, tune, ticket);
+        }
+        catch (Exception failed) when (failed is not OutOfMemoryException)
+        {
+            lock (gate)
+            {
+                couldNotBeOpened[device.Id!] = clock.GetUtcNow();
+            }
+
+            Interlocked.Increment(ref finished);
+            logger.LogError(
+                failed,
+                "Measuring the tuner {DeviceId} on {Channel} while nobody was on it failed in a way nothing foresaw, so it is not measured again for {Hours} hours.",
+                device.Id,
+                channel,
+                ReceptionBook.RetryAfter.TotalHours
+            );
+
+            return new IdleMeasurement(device.Id!, channel, IdleMeasurementEnd.Failed);
+        }
     }
 
     private IEnumerable<(DeviceSettings Device, TuningKey Channel, TuneParams Tune)> Due(DateTimeOffset now)
@@ -249,7 +336,8 @@ public sealed class IdleReceptionMeasurer(
         bool Locked = false,
         double? CarrierToNoise = null,
         Exception? Cause = null,
-        DvbDeviceException? NothingRead = null
+        DvbDeviceException? NothingRead = null,
+        bool SomethingRead = false
     )
     {
         public static readonly Reading Interrupted = new(IdleMeasurementEnd.Interrupted);
@@ -323,7 +411,8 @@ public sealed class IdleReceptionMeasurer(
             IdleMeasurementEnd.Kept,
             locked,
             locked ? Median.Of(CarrierToNoiseOf(read)) : null,
-            NothingRead: read.Count is 0 ? unread : null
+            NothingRead: read.Count is 0 ? unread : null,
+            SomethingRead: read.Count > 0
         );
     }
 
@@ -413,11 +502,18 @@ public sealed class IdleReceptionMeasurer(
         }
 
         bool nothingRead = reading.NothingRead is not null;
-        bool changed;
+        bool changed = false;
 
         lock (gate)
         {
-            changed = nothingRead ? gaveNoReadings.Add(measurement.DeviceId) : gaveNoReadings.Remove(measurement.DeviceId);
+            if (nothingRead)
+            {
+                changed = gaveNoReadings.Add(measurement.DeviceId);
+            }
+            else if (reading.SomethingRead)
+            {
+                changed = gaveNoReadings.Remove(measurement.DeviceId);
+            }
         }
 
         if (!changed)

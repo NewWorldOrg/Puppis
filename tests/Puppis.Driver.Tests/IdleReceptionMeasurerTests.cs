@@ -821,36 +821,58 @@ public sealed class IdleReceptionMeasurerTests
         var measurer = new IdleReceptionMeasurer(configuration, manager, book, hardware, clock, refusing, TimeSpan.Zero);
         clock.Advance(Rested);
 
-        Assert.Same(refusing.Thrown, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Failed), measurer.MeasureIfDue());
 
         Assert.Equal(["north"], lookedFor);
+        Assert.Same(refusing.Thrown, Assert.Single(refusing.Saying("failed in a way nothing foresaw, so it is not measured again")).Exception);
     }
 
     [Fact]
-    public void AnOpeningThatFailsInAWayNothingForesawIsNotTakenForATunerThatCouldNotBeOpened()
+    public void AnOpeningThatFailsInAWayNothingForesawIsWrittenOnceWithTheTunerAndChannelAndTheNextTunerGetsItsTurn()
     {
-        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
         var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
-        hardware.WhileOpening = _ => throw broken;
+        hardware.WhileOpening = deviceId =>
+        {
+            if (deviceId == "north")
+            {
+                throw broken;
+            }
+        };
         Know(Here);
         TunerSessionManager manager = Manager();
         IdleReceptionMeasurer measurer = Measurer();
         clock.Advance(Rested);
 
-        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Failed), measurer.MeasureIfDue());
 
         Assert.False(manager.IsFaulted("north", out _));
         Assert.Equal(TunerAllocationState.Free, Table("north").State);
         Assert.Equal(["probe opened north 31", "probe closed north"], hardware.Happened);
-        Assert.DoesNotContain(log.Entries, entry => entry.Template.Contains("could not be opened to be measured", StringComparison.Ordinal));
+        Assert.Empty(log.Saying("could not be opened to be measured"));
+        CapturedLine failed = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Error);
+        Assert.StartsWith("Measuring the tuner {DeviceId} on {Channel} while nobody was on it failed in a way nothing foresaw,", failed.Template, StringComparison.Ordinal);
+        Assert.Same(broken, failed.Exception);
+        Assert.Equal("north", failed.Values["DeviceId"]);
+        Assert.Equal(Here, failed.Values["Channel"]);
+        Assert.Equal(ReceptionBook.RetryAfter.TotalHours, failed.Values["Hours"]);
+        Assert.Equal(1, measurer.Finished);
 
         clock.Advance(Gap);
 
-        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+        Assert.Equal(new IdleMeasurement("south", Here, IdleMeasurementEnd.Kept, 20), measurer.MeasureIfDue());
+
+        clock.Advance(Gap);
+
+        Assert.Null(measurer.MeasureIfDue());
+        Assert.Single(log.Entries, entry => entry.Level is LogLevel.Error);
+
+        clock.Advance(ReceptionBook.RetryAfter);
+
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Failed), measurer.MeasureIfDue());
     }
 
     [Fact]
-    public void AReadingThatFailsInAWayNothingForesawDoesNotFaultTheTunerAndTheTunerIsClosedAndFree()
+    public void AReadingThatFailsInAWayNothingForesawIsWrittenOnceAndTheTunerIsClosedFreeAndNotFaulted()
     {
         configuration = Configured(true, ("north", DeviceKind.Terrestrial));
         var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
@@ -860,16 +882,25 @@ public sealed class IdleReceptionMeasurerTests
         IdleReceptionMeasurer measurer = Measurer();
         clock.Advance(Rested);
 
-        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => measurer.MeasureIfDue()));
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Failed), measurer.MeasureIfDue());
 
         Assert.False(manager.IsFaulted("north", out _));
         Assert.Equal(TunerAllocationState.Free, Table("north").State);
         Assert.Equal(["probe opened north 31", "probe closed north"], hardware.Happened);
         Assert.Equal(ReceptionStanding.Unmeasured, book.StandingOf("north", On(Here)));
+        CapturedLine failed = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Error);
+        Assert.Same(broken, failed.Exception);
+        Assert.Equal("north", failed.Values["DeviceId"]);
+        Assert.Equal(Here, failed.Values["Channel"]);
+
+        clock.Advance(Gap);
+
+        Assert.Null(measurer.MeasureIfDue());
+        Assert.Single(log.Entries, entry => entry.Level is LogLevel.Error);
     }
 
     [Fact]
-    public async Task AMeasurementThatFailsInAWayNothingForesawIsWrittenAsAnErrorWithItsExceptionAndTheNextLookTriesAgain()
+    public async Task AMeasurementThatFailsInAWayNothingForesawOnTheTimerIsWrittenOnceAndNotStartedAgainUntilSixHoursHavePassed()
     {
         configuration = Configured(true, ("north", DeviceKind.Terrestrial));
         var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
@@ -880,18 +911,117 @@ public sealed class IdleReceptionMeasurerTests
 
         await measurer.StartAsync(CancellationToken.None);
         timers.Advance(Rested);
-        await WaitUntilAsync(() => log.Saying("Measuring an idle tuner failed in a way nothing foresaw").Count is 1);
+        await WaitUntilAsync(() => measurer.Finished is 1);
 
-        CapturedLine error = Assert.Single(log.Saying("Measuring an idle tuner failed in a way nothing foresaw"));
-        Assert.Equal(LogLevel.Error, error.Level);
+        for (int look = 0; look < 6; look++)
+        {
+            timers.Advance(Gap);
+        }
+
+        CapturedLine error = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Error);
         Assert.Same(broken, error.Exception);
+        Assert.Equal("north", error.Values["DeviceId"]);
+        Assert.Equal(Here, error.Values["Channel"]);
+        Assert.Equal(1, measurer.StartedByItself);
 
         hardware.WhileOpening = null;
-        timers.Advance(Rested);
-        await WaitUntilAsync(() => measurer.Finished is 1);
+        timers.Advance(ReceptionBook.RetryAfter);
+        await WaitUntilAsync(() => measurer.Finished is 2);
 
         Assert.Equal(1, book.StandingOf("north", On(Here)).Kept);
         await measurer.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ALookThatKeepsFailingTheSameWayIsWrittenOnceAndAgainWhenTheFailureChangesOrALookPasses()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        var first = new InvalidOperationException("synthetic: the look failed in a way nothing foresaw");
+        var second = new InvalidOperationException("synthetic: the look failed in another way");
+        var timers = new FailingNow(new SteppedTimeProvider(Start));
+        using IdleReceptionMeasurer measurer = Measurer(timers);
+
+        await measurer.StartAsync(CancellationToken.None);
+        timers.Fails = () => first;
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+
+        Assert.Equal([LogLevel.Error, LogLevel.Debug, LogLevel.Debug], log.Entries.Select(entry => entry.Level));
+        Assert.StartsWith("Looking for an idle tuner to measure failed", log.Entries[0].Template, StringComparison.Ordinal);
+        Assert.Same(first, log.Entries[0].Exception);
+        Assert.Equal(IdleReceptionMeasurer.LooksEvery.TotalSeconds, log.Entries[0].Values["Seconds"]);
+        Assert.All(log.Entries.Skip(1), entry => Assert.Null(entry.Exception));
+
+        timers.Fails = () => second;
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+
+        Assert.Equal(LogLevel.Error, log.Entries[^1].Level);
+        Assert.Same(second, log.Entries[^1].Exception);
+
+        timers.Fails = null;
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+
+        CapturedLine passed = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Information);
+        Assert.Equal("Looking for an idle tuner to measure passes again.", passed.Template);
+        Assert.Null(passed.Exception);
+        Assert.Equal(5, log.Entries.Count);
+        await measurer.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AStartOfAMeasurementThatKeepsFailingTheSameWayIsWrittenOnceAndOnceMoreWhenItPasses()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        var broken = new InvalidOperationException("synthetic: the start failed in a way nothing foresaw");
+        Know(Here);
+        Manager();
+        var timers = new FailingNow(new SteppedTimeProvider(Start));
+        using IdleReceptionMeasurer measurer = Measurer(timers);
+        int asked = 0;
+
+        await measurer.StartAsync(CancellationToken.None);
+        timers.Fails = () => Interlocked.Increment(ref asked) % 2 is 0 ? broken : null;
+        timers.Advance(Rested);
+        await WaitUntilAsync(() => log.Entries.Count is 1);
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+        await WaitUntilAsync(() => log.Entries.Count is 2);
+
+        Assert.Equal([LogLevel.Error, LogLevel.Debug], log.Entries.Select(entry => entry.Level));
+        Assert.StartsWith("Starting to measure an idle tuner failed", log.Entries[0].Template, StringComparison.Ordinal);
+        Assert.Same(broken, log.Entries[0].Exception);
+        Assert.Null(log.Entries[1].Exception);
+
+        timers.Fails = null;
+        timers.Advance(IdleReceptionMeasurer.LooksEvery);
+        await WaitUntilAsync(() => measurer.Finished is 1);
+        await WaitUntilAsync(() => log.Saying("Starting to measure an idle tuner passes again.").Count is 1);
+
+        Assert.Equal(LogLevel.Information, log.Saying("Starting to measure an idle tuner passes again.")[0].Level);
+        await measurer.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public void ATunerWhoseSignalCannotBeReadIsNotSaidToBeReadAgainByAChannelThatDidNotLock()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.Unreadable.UnionWith(Enumerable.Range(0, IdleReceptionMeasurer.Readings).Select(read => ("north", read)));
+        hardware.Dead.Add(("north", 33));
+        Know(Here, There, Yonder);
+        Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
+        clock.Advance(Gap);
+        Assert.Equal(There, measurer.MeasureIfDue()?.Channel);
+        Assert.Equal(["probe opened north 31", "probe closed north", "probe opened north 33", "probe closed north"], hardware.Happened);
+        clock.Advance(Gap);
+        Assert.Equal(new IdleMeasurement("north", Yonder, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
+
+        Assert.Single(log.Saying("none of the {Readings} readings of its signal could be read"));
+        Assert.Empty(log.Saying("could be read again"));
     }
 
     [Fact]
@@ -958,5 +1088,19 @@ public sealed class IdleReceptionMeasurerTests
             Assert.True(DateTime.UtcNow < giveUp, "What the test waited for never happened.");
             await Task.Delay(5);
         }
+    }
+
+    private sealed class FailingNow(SteppedTimeProvider inner) : TimeProvider
+    {
+        public Func<Exception?>? Fails { get; set; }
+
+        public void Advance(TimeSpan by) => inner.Advance(by);
+
+        public override DateTimeOffset GetUtcNow() => Fails?.Invoke() is { } failure ? throw failure : inner.GetUtcNow();
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            inner.CreateTimer(callback, state, dueTime, period);
     }
 }
