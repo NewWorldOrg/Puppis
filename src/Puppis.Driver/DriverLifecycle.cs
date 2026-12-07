@@ -1,12 +1,21 @@
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
+using Puppis.Contracts;
+using Puppis.Driver.Configuration;
 using Puppis.Driver.Events;
 using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver;
 
-public sealed class DriverLifecycle(TunerSessionManager manager, DriverEventHub hub)
-    : IHostedLifecycleService, IDisposable
+public sealed class DriverLifecycle(
+    TunerSessionManager manager,
+    DriverEventHub hub,
+    DriverHello hello,
+    DriverConfiguration configuration,
+    DriverStopRequest stopRequest,
+    ILogger<DriverLifecycle> logger
+) : IHostedLifecycleService, IDisposable
 {
     private readonly CancellationTokenSource detaching = new();
 
@@ -14,6 +23,17 @@ public sealed class DriverLifecycle(TunerSessionManager manager, DriverEventHub 
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
+        IReadOnlyCollection<TunerSession> running = manager.Sessions;
+
+        logger.LogInformation(
+            "The driver is stopping because {Why}; {SessionCount} sessions are running, {RecordingCount} of them recordings.",
+            stopRequest.AskedBy is { } by
+                ? $"it was asked to by {by}"
+                : "its host is stopping without the driver having been asked to",
+            running.Count,
+            running.Count(session => session.Purpose is SessionPurpose.Recording)
+        );
+
         try
         {
             await manager.DrainAsync(cancellationToken);
@@ -30,11 +50,31 @@ public sealed class DriverLifecycle(TunerSessionManager manager, DriverEventHub 
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartedAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<DeviceSettings> tuners = configuration.Devices ?? [];
+
+        logger.LogInformation(
+            "The driver {Version} started as {InstanceId}; protocol {Protocol}; {TunerCount} tuners declared: {Tuners}; capabilities: {Capabilities}.",
+            hello.Version ?? "of an unknown version",
+            hello.InstanceId,
+            hello.ProtocolVersion,
+            tuners.Count,
+            string.Join(", ", tuners.Select(tuner => $"{tuner.Id} ({tuner.Kind})")),
+            string.Join(", ", hello.Capabilities)
+        );
+
+        return Task.CompletedTask;
+    }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StoppedAsync(CancellationToken cancellationToken)
+    {
+        logger.LogInformation("The driver has stopped.");
+
+        return Task.CompletedTask;
+    }
 
     public void Dispose() => detaching.Dispose();
 }

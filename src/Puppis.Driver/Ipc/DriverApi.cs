@@ -117,8 +117,10 @@ public static class DriverApi
         TimeProvider clock = app.Services.GetRequiredService<TimeProvider>();
         DriverStopRequest stopRequest = app.Services.GetRequiredService<DriverStopRequest>();
 
+        ILogger restarts = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(DriverApi));
+
         RequestDelegate restart = context =>
-            RestartAsync(context, manager, hello, lifetime, clock, stopRequest);
+            RestartAsync(context, manager, hello, lifetime, clock, stopRequest, restarts);
 
         RecordingEraser recordingEraser = app.Services.GetRequiredService<RecordingEraser>();
 
@@ -554,7 +556,8 @@ public static class DriverApi
         DriverHello hello,
         IHostApplicationLifetime lifetime,
         TimeProvider clock,
-        DriverStopRequest stopRequest
+        DriverStopRequest stopRequest,
+        ILogger logger
     )
     {
         if (!manager.TryEnterDrainingUnlessRecording(out IReadOnlyList<TunerSession>? recordings))
@@ -585,7 +588,8 @@ public static class DriverApi
         }
         finally
         {
-            stopRequest.Record();
+            logger.LogInformation("A restart was asked for over the API; the driver stops now.");
+            stopRequest.Record(DriverStopRequest.RestartOverTheApi);
             lifetime.StopApplication();
         }
     }

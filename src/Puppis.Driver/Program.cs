@@ -39,15 +39,15 @@ DriverStartup.Announce(configuration, Console.Out);
 var stopRequest = new DriverStopRequest();
 using PosixSignalRegistration sigterm = PosixSignalRegistration.Create(
     PosixSignal.SIGTERM,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGTERM))
 );
 using PosixSignalRegistration sigint = PosixSignalRegistration.Create(
     PosixSignal.SIGINT,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGINT))
 );
 using PosixSignalRegistration sigquit = PosixSignalRegistration.Create(
     PosixSignal.SIGQUIT,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGQUIT))
 );
 
 DriverHostResult built = DriverHost.Create(
