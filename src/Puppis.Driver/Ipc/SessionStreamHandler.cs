@@ -217,25 +217,40 @@ public static class SessionStreamHandler
             return TheReaderWentAway;
         }
 
-        if (streamsDetaching.IsCancellationRequested || manager.IsDraining)
-        {
-            return "the driver is shutting down";
-        }
-
         if (subscription.FellBehind)
         {
             return "the driver disconnected it for not taking the stream fast enough";
         }
 
-        if (subscription.IsDisconnected)
+        bool stopping = streamsDetaching.IsCancellationRequested || manager.IsDraining;
+
+        if (SaysHowTheSessionEnded(subscription, stopping))
+        {
+            return TheSessionEnded(subscription);
+        }
+
+        if (subscription.IsDisconnected && subscription.EndedWith is SessionStopReason.Unspecified)
         {
             return "delivering the stream to it failed";
+        }
+
+        if (stopping)
+        {
+            return "the driver is shutting down";
         }
 
         return EndedOnTheSessionsSide(subscription)
             ? TheSessionEnded(subscription)
             : "the stream ended and the driver could not vouch that all of it was sent";
     }
+
+    private static bool SaysHowTheSessionEnded(SessionSubscription subscription, bool stopping) =>
+        subscription.EndedWith switch
+        {
+            SessionStopReason.Unspecified or SessionStopReason.Running => false,
+            SessionStopReason.Requested => !stopping,
+            _ => true,
+        };
 
     private static async Task<bool> EndedCleanlyAsync(
         TunerSession session,

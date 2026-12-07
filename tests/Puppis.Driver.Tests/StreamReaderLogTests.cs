@@ -242,6 +242,65 @@ public sealed class StreamReaderLogTests : IDisposable
     }
 
     [Fact]
+    public async Task AReaderWhoseSessionFailedWhileTheDriverWasWaitingToStopIsToldHowTheSessionEndedAndNotThatTheDriverIsStopping()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Begin(manager, "s-1");
+        var body = new Body();
+        (HttpContext context, Lifetime lifetime) = Ask(body, "s-1");
+
+        Task streaming = SessionStreamHandler.Invoke(context, manager, logger: log);
+        AwaitBytes(body);
+        Assert.True(manager.TryEnterDrainingUnlessRecording(out _));
+        session.Broadcaster.Close(new IOException("the tuning was lost"), SessionStopReason.DeviceFailed);
+        await streaming.WaitAsync(Patience);
+
+        Assert.Equal("the session ended (deviceFailed)", TheReaderLeft("s-1").Values["Why"]);
+        Assert.True(lifetime.Aborted);
+    }
+
+    [Fact]
+    public async Task AReaderCutOffForBeingSlowWhileTheDriverWasWaitingToStopIsToldItWasSlowAndNotThatTheDriverIsStopping()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Begin(manager, "s-1");
+        var body = new Body { HoldsEveryWriteAfterTheFirst = true };
+        (HttpContext context, Lifetime lifetime) = Ask(body, "s-1", DriverEndpoints.SurveySubscriber);
+
+        Task streaming = SessionStreamHandler.Invoke(context, manager, logger: log);
+        AwaitBytes(body);
+        Assert.True(manager.TryEnterDrainingUnlessRecording(out _));
+        Assert.True(SpinWait.SpinUntil(() => session.Broadcaster.SubscriberCount is 0, Patience));
+        body.LetTheRestThrough();
+        await streaming.WaitAsync(Patience);
+
+        Assert.Equal(
+            "the driver disconnected it for not taking the stream fast enough",
+            TheReaderLeft("s-1").Values["Why"]
+        );
+        Assert.True(lifetime.Aborted);
+    }
+
+    [Fact]
+    public async Task AReaderTheStoppingDriverCutLooseFromASessionThatIsStillRunningIsToldTheDriverIsStopping()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Begin(manager, "s-1");
+        var body = new Body();
+        (HttpContext context, Lifetime lifetime) = Ask(body, "s-1");
+
+        Task streaming = SessionStreamHandler.Invoke(context, manager, logger: log);
+        AwaitBytes(body);
+        Assert.True(manager.TryEnterDrainingUnlessRecording(out _));
+        manager.DetachEverySubscriber();
+        await streaming.WaitAsync(Patience);
+
+        Assert.Equal("the driver is shutting down", TheReaderLeft("s-1").Values["Why"]);
+        Assert.True(lifetime.Aborted);
+        Assert.Equal(SessionState.Active, session.State);
+    }
+
+    [Fact]
     public async Task AFailureTheStreamDidNotExpectReachesTheBoundaryWhichWritesItOnceAndCutsTheConnection()
     {
         TunerSessionManager manager = Manager();
