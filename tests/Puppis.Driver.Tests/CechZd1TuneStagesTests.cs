@@ -213,18 +213,16 @@ public sealed partial class CechZd1TuneStagesTests
     }
 
     [Fact]
-    public void ATuneGivenUpOnBecauseTheDemodulatorNeverAnsweredStillSaysWhereItsTimeWent()
+    public void ATuneGivenUpOnBecauseTheDemodulatorNeverAnsweredCarriesWhereItsTimeWentAndWritesNoLineOfItsOwn()
     {
         (TunerDeviceFactory factory, FakeChip demodulator, CapturingLogger<TunerDeviceFactory> log) = Factory();
         demodulator.Answer(1284, 0);
 
         DvbDeviceException refused = Assert.Throws<DvbDeviceException>(() => Live(factory));
 
-        string line = Assert.Single(TuneLines(log));
-
         Assert.NotEqual(TuningFailure.NoLock, refused.Failure);
-        Assert.Contains("for live on physical channel 22: the tune that was given up took ", line, StringComparison.Ordinal);
-        Assert.Contains("first search wait for the search ", line, StringComparison.Ordinal);
+        Assert.Empty(TuneLines(log));
+        Assert.Contains("first search wait for the search ", StageTimes.CarriedBy(refused), StringComparison.Ordinal);
         factory.Dispose();
     }
 

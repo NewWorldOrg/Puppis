@@ -99,9 +99,10 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             {
                 logger?.LogWarning(
                     fault,
-                    "devices['{DeviceId}'] at {Path}: the tuner kept open since the last session did not lock, so it is started afresh.",
+                    "devices['{DeviceId}'] at {Path}: the tuner kept open since the last session did not lock, so it is started afresh; the attempt took {Stages}.",
                     named.DeviceId,
-                    path
+                    path,
+                    StageTimes.CarriedBy(fault) ?? "a time that was not measured"
                 );
             }
         }
@@ -158,9 +159,7 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         }
         catch (Exception failed) when (failed is not OperationCanceledException || frontend is null)
         {
-            Quietly(() => frontend?.Sleep());
-            Quietly(() => frontend?.Demodulator.LedGreen());
-            usb.Dispose();
+            SleepAndRelease(frontend, usb);
 
             throw;
         }
@@ -185,11 +184,25 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         }
         catch (Exception failed) when (failed is not OperationCanceledException)
         {
-            Quietly(kept.Frontend.Sleep);
-            Quietly(() => kept.Frontend.Demodulator.LedGreen());
-            kept.Usb.Dispose();
+            SleepAndRelease(kept.Frontend, kept.Usb);
 
             throw;
+        }
+    }
+
+    internal static void SleepAndRelease(CechZd1Frontend? frontend, TurnTakingConnection usb)
+    {
+        try
+        {
+            if (frontend is not null)
+            {
+                Quietly(frontend.Sleep);
+                Quietly(() => frontend.Demodulator.LedGreen());
+            }
+        }
+        finally
+        {
+            usb.Dispose();
         }
     }
 
@@ -213,13 +226,15 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
         var tune = new StageTimes(kept.Frontend.Pacing.Clock);
         tune.Count(() => kept.Memory.Requests, kept.Frontend.Pacing);
 
-        if (TuneOrSayWhy(kept, hertz, tune, logger, what) is SearchOutcome.Failed)
+        if (TuneOrCarryTheStages(kept, hertz, tune) is SearchOutcome.Failed)
         {
-            logger?.LogInformation("{Opening}: the tune that did not lock took {Stages}.", what, tune);
-
-            throw DvbFailure.NoLock(
+            DvbDeviceException unlocked = DvbFailure.NoLock(
                 $"{kept.Path}: the demodulator did not synchronise on {hertz / 1000} kHz. Nothing was received, so no bytes will follow."
             );
+            StageTimes.Carry(unlocked, tune);
+            logger?.LogInformation("{Opening}: the tune that did not lock took {Stages}.", what, tune);
+
+            throw unlocked;
         }
 
         stages.Mark("tune");
@@ -255,36 +270,26 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
             return;
         }
 
-        if (prepared && !Quietly(kept.Capture.Stop))
+        bool stopped = false;
+
+        try
         {
-            kept.Usb.Dispose();
+            stopped = !prepared || Quietly(kept.Capture.Stop);
         }
-        else
+        finally
+        {
+            if (!stopped)
+            {
+                kept.Usb.Dispose();
+            }
+        }
+
+        if (stopped)
         {
             Rest(kept, standby);
         }
 
         throw new OperationCanceledException($"{what}: stopped, as nobody waits for it any more.", stopping);
-    }
-
-    private static SearchOutcome TuneOrSayWhy(
-        CechZd1Standby.KeptTuner kept,
-        long hertz,
-        StageTimes tune,
-        ILogger? logger,
-        string what
-    )
-    {
-        try
-        {
-            return kept.Frontend.Tune(hertz, tune);
-        }
-        catch (DvbDeviceException)
-        {
-            logger?.LogInformation("{Opening}: the tune that was given up took {Stages}.", what, tune);
-
-            throw;
-        }
     }
 
     private static SearchOutcome TuneOrCarryTheStages(CechZd1Standby.KeptTuner kept, long hertz, StageTimes tune)
@@ -303,15 +308,23 @@ public sealed class CechZd1TunerDevice : IRetunableTunerDevice, ISignalQualitySo
 
     internal static void Rest(CechZd1Standby.KeptTuner kept, CechZd1Standby? standby, List<Exception>? failures = null)
     {
-        bool asleep = Quietly(() => kept.Frontend.Demodulator.LedGreen(), failures) & Quietly(kept.Frontend.Sleep, failures);
+        bool asleep = false;
+
+        try
+        {
+            asleep = Quietly(() => kept.Frontend.Demodulator.LedGreen(), failures) & Quietly(kept.Frontend.Sleep, failures);
+        }
+        finally
+        {
+            if (!asleep || standby is null)
+            {
+                kept.Usb.Dispose();
+            }
+        }
 
         if (asleep && standby is not null)
         {
             standby.Keep(kept);
-        }
-        else
-        {
-            kept.Usb.Dispose();
         }
     }
 

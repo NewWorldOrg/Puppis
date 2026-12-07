@@ -178,6 +178,40 @@ public sealed class ConditionalAccessCardTests
     }
 
     [Fact]
+    public void ACardThatWasResetAndAnsweredIsWrittenAfterTheCardIsFreeToBeAskedAgain()
+    {
+        FakeSmartCardService service = FakeSmartCardService.WithOneCard(out FakeCardConnection card);
+        ConditionalAccessCard? asked = null;
+        bool? freeWhileWriting = null;
+        var log = new AskingWhileWriting(() =>
+            freeWhileWriting = Task.Run(() => asked!.Answer(SyntheticEcm)).Wait(TimeSpan.FromSeconds(2))
+        );
+        using ConditionalAccessCard opened = ConditionalAccessCard.Open(service, logger: log);
+        asked = opened;
+        card.Failures.Enqueue(SmartCardCodes.ResetCard);
+
+        Assert.True(opened.Answer(SyntheticEcm).Granted);
+
+        Assert.True(freeWhileWriting);
+    }
+
+    private sealed class AskingWhileWriting(Action whileWriting) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        ) => whileWriting();
+    }
+
+    [Fact]
     public void ACardThatIsResetAndDoesNotAnswerAgainLeavesNoLineHereBecauseItsFailureIsThrown()
     {
         var log = new CapturingLogger<ConditionalAccessCard>();

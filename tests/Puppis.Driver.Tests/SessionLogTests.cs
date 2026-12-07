@@ -168,6 +168,22 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("adapter0", line.Values["DeviceId"]);
         Assert.Equal("recording", line.Values["Purpose"]);
         Assert.Equal(SessionRefusal.DeviceUnavailable, line.Values["Refusal"]);
+        Assert.Equal("a time that was not measured", line.Values["Stages"]);
+        Assert.EndsWith("the request is refused.", line.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATunerThatCouldNotBeOpenedSaysWhereTheTimeOfTheAttemptWentWhenItsFailureCarriesThat()
+    {
+        var failure = new IOException("the frontend could not be opened");
+        StageTimes.Carry(failure, "bridge 12.0 ms, frontend 340.0 ms");
+        TunerSessionManager manager = Manager(new OpensNothing(failure));
+
+        manager.Begin(Request("s-1", SessionPurpose.Recording));
+
+        CapturedLine line = TheLineAbout("could not be opened", "s-1");
+        Assert.Same(failure, line.Exception);
+        Assert.Equal("bridge 12.0 ms, frontend 340.0 ms", line.Values["Stages"]);
     }
 
     [Fact]

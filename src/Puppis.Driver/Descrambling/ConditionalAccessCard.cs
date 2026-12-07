@@ -235,26 +235,54 @@ public sealed class ConditionalAccessCard : IConditionalAccess
 
         byte[] command = [CommandClass, EcmInstruction, 0x00, 0x00, (byte)ecmBody.Length, .. ecmBody, 0x00];
 
-        lock (gate)
+        SmartCardException? reset = null;
+
+        try
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-
-            byte[] answer = TransmitOnce(command, "an ECM");
-            ReadOnlySpan<byte> payload = Payload(answer, ReturnCodeOffset + 2, "an ECM");
-            ushort returnCode = BinaryPrimitives.ReadUInt16BigEndian(payload[ReturnCodeOffset..]);
-
-            if (!GrantingCodes.Contains(returnCode))
+            lock (gate)
             {
-                return new EcmAnswer(returnCode, null);
+                ObjectDisposedException.ThrowIf(disposed, this);
+
+                return AnswerIn(TransmitOnce(command, "an ECM", out reset));
             }
-
-            payload = Payload(answer, EcmAnswerLength, "an ECM that unlocked its keys");
-
-            return EcmAnswer.Granting(
-                returnCode,
-                [.. systemKey, .. initialValue, .. payload.Slice(KeyPairOffset, ScrambleKeys.PairLength)]
-            );
         }
+        finally
+        {
+            SayItAnsweredAfterAReset(reset, "an ECM");
+        }
+    }
+
+    private EcmAnswer AnswerIn(byte[] answer)
+    {
+        ReadOnlySpan<byte> payload = Payload(answer, ReturnCodeOffset + 2, "an ECM");
+        ushort returnCode = BinaryPrimitives.ReadUInt16BigEndian(payload[ReturnCodeOffset..]);
+
+        if (!GrantingCodes.Contains(returnCode))
+        {
+            return new EcmAnswer(returnCode, null);
+        }
+
+        payload = Payload(answer, EcmAnswerLength, "an ECM that unlocked its keys");
+
+        return EcmAnswer.Granting(
+            returnCode,
+            [.. systemKey, .. initialValue, .. payload.Slice(KeyPairOffset, ScrambleKeys.PairLength)]
+        );
+    }
+
+    private void SayItAnsweredAfterAReset(SmartCardException? reset, string what)
+    {
+        if (reset is null)
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            reset,
+            "The card in the reader {Reader} was reset while it was asked for {What}; it was reconnected and set up afresh, and it answered.",
+            CardReaderNames.Shown(Reader),
+            what
+        );
     }
 
     private void Settle()
@@ -280,8 +308,10 @@ public sealed class ConditionalAccessCard : IConditionalAccess
         settled?.Invoke(identity);
     }
 
-    private byte[] TransmitOnce(byte[] command, string what)
+    private byte[] TransmitOnce(byte[] command, string what, out SmartCardException? answeredAfter)
     {
+        answeredAfter = null;
+
         try
         {
             return connection.Transmit(command);
@@ -291,13 +321,7 @@ public sealed class ConditionalAccessCard : IConditionalAccess
             Ask(connection.Reconnect, "reconnecting after the card was reset");
             Settle();
             byte[] answered = Transmit(command, what);
-
-            logger?.LogWarning(
-                reset,
-                "The card in the reader {Reader} was reset while it was asked for {What}; it was reconnected and set up afresh, and it answered.",
-                CardReaderNames.Shown(Reader),
-                what
-            );
+            answeredAfter = reset;
 
             return answered;
         }

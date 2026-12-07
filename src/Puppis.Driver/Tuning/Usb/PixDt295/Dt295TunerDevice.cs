@@ -111,22 +111,41 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (DvbDeviceException failed) when (failed.Failure is TuningFailure.NoLock)
         {
-            logger?.LogInformation("{Opening}: gave up without a lock after {Stages}.", what, marked);
-            LetGo(bridge, keep, faulted: false, logger);
+            try
+            {
+                StageTimes.Carry(failed, marked);
+                logger?.LogInformation("{Opening}: gave up without a lock after {Stages}.", what, marked);
+            }
+            finally
+            {
+                LetGo(bridge, keep, faulted: false, logger);
+            }
 
             throw;
         }
         catch (OperationCanceledException)
         {
-            logger?.LogDebug("{Opening}: stopped after {Stages}, as nobody waits for it any more.", what, marked);
-            LetGo(bridge, keep, faulted: false, logger);
+            try
+            {
+                logger?.LogDebug("{Opening}: stopped after {Stages}, as nobody waits for it any more.", what, marked);
+            }
+            finally
+            {
+                LetGo(bridge, keep, faulted: false, logger);
+            }
 
             throw;
         }
-        catch
+        catch (Exception failed)
         {
-            logger?.LogInformation("{Opening}: gave up after {Stages}.", what, marked);
-            LetGo(bridge, keep, faulted: true, logger);
+            try
+            {
+                StageTimes.Carry(failed, marked);
+            }
+            finally
+            {
+                LetGo(bridge, keep, faulted: true, logger);
+            }
 
             throw;
         }
@@ -192,6 +211,9 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
 
     internal static void LetGo(Dt295Bridge bridge, Action<Dt295Bridge>? keep, bool faulted, ILogger? logger)
     {
+        Exception? unrested = null;
+        Exception? unclosed = null;
+
         try
         {
             bool stopped = bridge.StopStream();
@@ -205,12 +227,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
-            logger?.LogWarning(
-                failed,
-                "devices['{DeviceId}'] at {Path}: the tuner could not be put to rest, so it is closed.",
-                bridge.DeviceId,
-                bridge.Path
-            );
+            unrested = failed;
         }
 
         try
@@ -219,8 +236,23 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
+            unclosed = failed;
+        }
+
+        if (unrested is not null)
+        {
             logger?.LogWarning(
-                failed,
+                unrested,
+                "devices['{DeviceId}'] at {Path}: the tuner could not be put to rest, so it is closed.",
+                bridge.DeviceId,
+                bridge.Path
+            );
+        }
+
+        if (unclosed is not null)
+        {
+            logger?.LogWarning(
+                unclosed,
                 "devices['{DeviceId}'] at {Path}: closing the tuner failed, and nothing more is done to it.",
                 bridge.DeviceId,
                 bridge.Path

@@ -966,12 +966,13 @@ public sealed class TunerSessionManager(
         logger.Log(
             LevelOfAFailedOpen(request.Purpose, error),
             error,
-            "The device {DeviceId} could not be opened on {Channel} for the {Purpose} session {SessionId} ({Refusal}); the request is refused.",
+            "The device {DeviceId} could not be opened on {Channel} for the {Purpose} session {SessionId} ({Refusal}) after {Stages}; the request is refused.",
             ticket.DeviceId,
             TuningKey.Of(request),
             SessionPurposeConverter.WireName(request.Purpose),
             request.SessionId.Value,
-            RefusalForTheOpen(ticket.DeviceId, request, error).Refusal
+            RefusalForTheOpen(ticket.DeviceId, request, error).Refusal,
+            StageTimes.CarriedBy(error) ?? "a time that was not measured"
         );
     }
 

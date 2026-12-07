@@ -6,6 +6,7 @@ using Puppis.Driver.Descrambling;
 using Puppis.Driver.Tuning;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb;
+using Puppis.Driver.Tuning.Usb.CechZd1;
 using Puppis.Driver.Tuning.Usb.PixDt295;
 
 namespace Puppis.Driver.Tests;
@@ -75,10 +76,10 @@ public sealed class UsbTunerLogTests : IDisposable
         );
     }
 
-    private (TunerDeviceFactory Factory, FakeDt295 Fake) PixDt295(ILogger? logger = null)
+    private (TunerDeviceFactory Factory, FakeDt295 Fake) PixDt295(ILogger? logger = null, bool locking = true)
     {
-        FakeDt295 fake = FakeDt295.Locking();
-        fake.Broadcasting = true;
+        FakeDt295 fake = locking ? FakeDt295.Locking() : new FakeDt295();
+        fake.Broadcasting = locking;
         var clock = new SteppedClock(UsbTestSupport.Start);
 
         return (
@@ -354,6 +355,245 @@ public sealed class UsbTunerLogTests : IDisposable
         factory.Dispose();
     }
 
+    [Fact]
+    public void ACechZd1ThatDidNotLockIsLetGoOfEvenWhenPuttingItToSleepFailsInAWayNothingForesaw()
+    {
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        Unforeseen? connection = null;
+        var arming = new DoingOn("the tune that did not lock took", () => connection!.Throws = broken, log);
+        (TunerDeviceFactory factory, FakeBridge bridge, FakeChip demodulator, Unforeseen usb) = CechZd1(arming);
+        connection = usb;
+        NeverLocks(demodulator);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => Open(factory, Zd1, Channel22)));
+
+        Assert.True(bridge.Disposed);
+        usb.Throws = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ACechZd1KeptAsleepThatDidNotLockIsLetGoOfEvenWhenPuttingItToSleepFailsInAWayNothingForesaw()
+    {
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        Unforeseen? connection = null;
+        var arming = new DoingOn("the tune that did not lock took", () => connection!.Throws = broken, log);
+        (TunerDeviceFactory factory, FakeBridge bridge, FakeChip demodulator, Unforeseen usb) = CechZd1(arming);
+        connection = usb;
+        Open(factory, Zd1, Channel22).Dispose();
+        Assert.True(factory.IsKeptOpen(Zd1));
+        NeverLocks(demodulator);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => Open(factory, Zd1, Channel22)));
+
+        Assert.True(bridge.Disposed);
+        usb.Throws = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ACechZd1NobodyWaitsForIsLetGoOfEvenWhenItsCaptureCannotBeStoppedInAWayNothingForesaw()
+    {
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        (TunerDeviceFactory factory, FakeBridge bridge, _, Unforeseen usb) = CechZd1();
+        bool failing = false;
+        usb.ThrowsAtAWrite = (setup, data) =>
+        {
+            uint address = FakeBridge.AddressOf(setup);
+
+            if (address == TransportCapture.FirstCore)
+            {
+                stopping.Cancel();
+            }
+
+            failing |= stopping.IsCancellationRequested && address == 0xD02010 && data.Contains((byte)0x04);
+
+            return failing ? broken : null;
+        };
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => Open(factory, Zd1, Channel22, stopping.Token)));
+
+        Assert.True(bridge.Disposed);
+        usb.ThrowsAtAWrite = null;
+        factory.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACechZd1KeptAsleepThatDoesNotAnswerAMeasurementIsLetGoOfEvenWhenPuttingItToSleepFailsInAWayNothingForesaw(bool nobodyWaits)
+    {
+        var broken = new InvalidOperationException("synthetic: a state nothing foresaw");
+        Unforeseen? connection = null;
+        var arming = new DoingOn(
+            "did not answer while its reception was being measured",
+            () =>
+            {
+                connection!.Throws = broken;
+
+                if (nobodyWaits)
+                {
+                    stopping.Cancel();
+                }
+            },
+            log
+        );
+        (TunerDeviceFactory factory, FakeBridge bridge, _, Unforeseen usb) = CechZd1(arming);
+        connection = usb;
+        Open(factory, Zd1, Channel22).Dispose();
+        Assert.True(factory.IsKeptOpen(Zd1));
+        bridge.NotAcknowledging = true;
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => factory.Tune(Zd1, TuneParams.Terrestrial(22), stopping.Token)));
+
+        Assert.True(bridge.Disposed);
+        CapturedLine unanswered = Assert.Single(log.Saying("did not answer while its reception was being measured"));
+        Assert.Equal("tuner-zd1", unanswered.Values["DeviceId"]);
+        Assert.IsType<DvbDeviceException>(unanswered.Exception);
+        usb.Throws = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ACechZd1KeptAsleepThatDoesNotLockIsNamedByItsIdWhenItIsStartedAfresh()
+    {
+        (TunerDeviceFactory factory, FakeBridge bridge, _, _) = CechZd1();
+        Open(factory, Zd1, Channel22).Dispose();
+        Assert.True(factory.IsKeptOpen(Zd1));
+        bridge.NotAcknowledging = true;
+
+        Assert.Throws<DvbDeviceException>(() => Open(factory, Zd1, Channel22));
+
+        CapturedLine afresh = Assert.Single(log.Saying("kept open since the last session did not lock"));
+        Assert.Equal(LogLevel.Warning, afresh.Level);
+        Assert.Equal("tuner-zd1", afresh.Values["DeviceId"]);
+        Assert.Equal(Zd1.DevicePath, afresh.Values["Path"]);
+        Assert.IsType<DvbDeviceException>(afresh.Exception);
+        Assert.Contains(" ms", Assert.IsType<string>(afresh.Values["Stages"]), StringComparison.Ordinal);
+        bridge.NotAcknowledging = false;
+        factory.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false, "gave up without a lock")]
+    [InlineData(true, "as nobody waits for it any more")]
+    public void ADt295WhoseOpeningIsGivenUpIsLetGoOfEvenWhenTheLineThatSaysSoCannotBeWritten(bool locking, string line)
+    {
+        var refusing = new RefusingToWrite<TunerDeviceFactory>(line);
+        (TunerDeviceFactory factory, FakeDt295 fake) = PixDt295(refusing, locking);
+
+        if (locking)
+        {
+            StopAtTheNextWait();
+        }
+
+        Assert.Same(refusing.Thrown, Assert.Throws<InvalidOperationException>(() => Open(factory, Dt295, Channel22, stopping.Token)));
+
+        Assert.True(fake.Disposed || factory.IsKeptOpen(Dt295));
+        Volatile.Write(ref armed, 0);
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ADt295WhoseOpeningFailsCarriesWhereItsTimeWentAndWritesNoLineOfItsOwnAboutGivingUp()
+    {
+        (TunerDeviceFactory factory, FakeDt295 fake) = PixDt295();
+        fake.FailingWrite = address => address == CopyProgram.CaptureRunning;
+
+        DvbDeviceException failed = Assert.Throws<DvbDeviceException>(() => Open(factory, Dt295, Channel22));
+
+        Assert.NotEqual(TuningFailure.NoLock, failed.Failure);
+        Assert.False(string.IsNullOrEmpty(StageTimes.CarriedBy(failed)));
+        Assert.Empty(log.Saying("gave up after"));
+        fake.FailingWrite = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ADt295ThatCanNeitherBePutToRestNorClosedLeavesTwoWarningsThatCarryTheirExceptions()
+    {
+        var refusing = new RefusingToWrite<TunerDeviceFactory>("the steps after it were still run");
+        (TunerDeviceFactory factory, FakeDt295 fake) = PixDt295(refusing);
+        ITunerDevice device = Open(factory, Dt295, Channel22);
+        fake.BeforeWrite = _ => throw new InvalidOperationException("synthetic: a state nothing foresaw");
+
+        device.Dispose();
+
+        CapturedLine unrested = Assert.Single(refusing.Saying("the tuner could not be put to rest, so it is closed"));
+        Assert.Equal(LogLevel.Warning, unrested.Level);
+        Assert.Same(refusing.Thrown, unrested.Exception);
+        Assert.Equal("tuner-dt295", unrested.Values["DeviceId"]);
+        CapturedLine unclosed = Assert.Single(refusing.Saying("closing the tuner failed, and nothing more is done to it"));
+        Assert.Equal(LogLevel.Warning, unclosed.Level);
+        Assert.Same(refusing.Thrown, unclosed.Exception);
+        Assert.Equal("tuner-dt295", unclosed.Values["DeviceId"]);
+        Assert.True(fake.Disposed);
+        fake.BeforeWrite = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ADt295ThatCannotBePutToRestIsClosedEvenWhenTheWarningThatSaysSoCannotBeWritten()
+    {
+        var unwritten = new InvalidOperationException("synthetic: the line could not be written");
+        bool refusing = false;
+        var picky = new DoingOn(
+            "devices['tuner-dt295'] at",
+            () =>
+            {
+                if (refusing)
+                {
+                    throw unwritten;
+                }
+            },
+            log
+        );
+        (TunerDeviceFactory factory, FakeDt295 fake) = PixDt295(picky);
+        ITunerDevice device = Open(factory, Dt295, Channel22);
+        fake.BeforeWrite = _ => throw new InvalidOperationException("synthetic: a state nothing foresaw");
+        refusing = true;
+
+        Assert.Same(unwritten, Assert.Throws<InvalidOperationException>(device.Dispose));
+
+        Assert.True(fake.Disposed);
+        refusing = false;
+        fake.BeforeWrite = null;
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ADt295ThatDidNotLockCarriesWhereItsTimeWentToWhoeverRefusesTheSession()
+    {
+        (TunerDeviceFactory factory, _) = PixDt295(locking: false);
+
+        DvbDeviceException unlocked = Assert.Throws<DvbDeviceException>(() => Open(factory, Dt295, Channel22));
+
+        Assert.Equal(TuningFailure.NoLock, unlocked.Failure);
+        Assert.Contains(" ms", StageTimes.CarriedBy(unlocked), StringComparison.Ordinal);
+        Assert.Single(log.Saying("gave up without a lock after"));
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ACechZd1ThatDidNotLockCarriesWhereItsTimeWentToWhoeverRefusesTheSession()
+    {
+        (TunerDeviceFactory factory, _, FakeChip demodulator, _) = CechZd1();
+        NeverLocks(demodulator);
+
+        DvbDeviceException unlocked = Assert.Throws<DvbDeviceException>(() => Open(factory, Zd1, Channel22));
+
+        Assert.Equal(TuningFailure.NoLock, unlocked.Failure);
+        Assert.Contains(" ms", StageTimes.CarriedBy(unlocked), StringComparison.Ordinal);
+        Assert.Single(log.Saying("the tune that did not lock took"));
+        factory.Dispose();
+    }
+
+    private static void NeverLocks(FakeChip demodulator)
+    {
+        demodulator.Answer(1284, 0x0001, 0x0001, 0x0001, 0x0002);
+        demodulator.Answer(Dib8000.Status, 0x0000);
+    }
+
     private static void ReadUntilItStops(ITunerDevice device)
     {
         for (int read = 0; read < 10_000; read++)
@@ -366,6 +606,8 @@ public sealed class UsbTunerLogTests : IDisposable
     {
         public Exception? Throws { get; set; }
 
+        public Func<UsbSetup, byte[], Exception?>? ThrowsAtAWrite { get; set; }
+
         public string Path => bridge.Path;
 
         public int ControlIn(UsbSetup setup, Span<byte> data, TimeSpan timeout) =>
@@ -373,7 +615,7 @@ public sealed class UsbTunerLogTests : IDisposable
 
         public void ControlOut(UsbSetup setup, ReadOnlySpan<byte> data, TimeSpan timeout)
         {
-            if (Throws is { } failure)
+            if ((Throws ?? ThrowsAtAWrite?.Invoke(setup, data.ToArray())) is { } failure)
             {
                 throw failure;
             }
@@ -387,11 +629,35 @@ public sealed class UsbTunerLogTests : IDisposable
         public void Dispose() => bridge.Dispose();
     }
 
+    private sealed class DoingOn(string partOfTheMessage, Action then, ILogger inner) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => inner.BeginScope(state);
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            inner.Log(logLevel, eventId, state, exception, formatter);
+
+            if (formatter(state, exception).Contains(partOfTheMessage, StringComparison.Ordinal))
+            {
+                then();
+            }
+        }
+    }
+
     private sealed class HostOf(IUsbConnection usb) : IUsbHost
     {
         public IReadOnlyList<UsbDeviceNode> List() => [];
 
-        public UsbModel ModelAt(string path) => Tuning.Usb.CechZd1.CechZd1TunerDevice.Model;
+        public UsbModel ModelAt(string path) => CechZd1TunerDevice.Model;
 
         public IUsbConnection Open(string path, byte interfaceNumber) => usb;
     }

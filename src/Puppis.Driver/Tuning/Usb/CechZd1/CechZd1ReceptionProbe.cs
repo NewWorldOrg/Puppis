@@ -87,20 +87,9 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        Close(kept.Frontend, kept.Usb);
+        CechZd1TunerDevice.SleepAndRelease(kept.Frontend, kept.Usb);
 
         return null;
-    }
-
-    private static void Close(CechZd1Frontend? frontend, TurnTakingConnection usb)
-    {
-        if (frontend is not null)
-        {
-            CechZd1TunerDevice.Quietly(frontend.Sleep);
-            CechZd1TunerDevice.Quietly(() => frontend.Demodulator.LedGreen());
-        }
-
-        usb.Dispose();
     }
 
     private static CechZd1Standby.KeptTuner Started(
@@ -127,7 +116,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         }
         catch
         {
-            Close(frontend, usb);
+            CechZd1TunerDevice.SleepAndRelease(frontend, usb);
 
             throw;
         }
@@ -143,7 +132,7 @@ public sealed class CechZd1ReceptionProbe : IReceptionProbe
         }
         catch
         {
-            Close(started.Frontend, started.Usb);
+            CechZd1TunerDevice.SleepAndRelease(started.Frontend, started.Usb);
 
             throw;
         }
