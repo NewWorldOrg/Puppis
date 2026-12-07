@@ -52,6 +52,9 @@ public sealed class StreamReaderLogTests : IDisposable
     {
         private readonly TaskCompletionSource open = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int writes;
+        private long taken;
+
+        public long Taken => Interlocked.Read(ref taken);
 
         public Exception? BreaksWith { get; init; }
 
@@ -74,6 +77,7 @@ public sealed class StreamReaderLogTests : IDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Add(ref taken, buffer.Length);
         }
     }
 
@@ -166,6 +170,12 @@ public sealed class StreamReaderLogTests : IDisposable
         Assert.Equal("viewer", line.Values["Kind"]);
         Assert.Equal("the session ended (requested)", line.Values["Why"]);
         Assert.False(lifetime.Aborted);
+        Assert.True(body.Taken > 0);
+        Assert.Equal(body.Taken, line.Values["BytesSent"]);
+        Assert.Matches(
+            $@"^The viewer reader left the stream of session s-1 on adapter0 after \d+\.\d s, having been sent {body.Taken} bytes: the session ended \(requested\)\.$",
+            line.Message
+        );
     }
 
     [Fact]
@@ -371,7 +381,7 @@ public sealed class StreamReaderLogTests : IDisposable
         Assert.Equal(DriverLogLevel.Information, left.Level);
         Assert.Equal(typeof(SessionStreamHandler).FullName, left.Category);
         Assert.Matches(
-            @"^The viewer reader left the stream of session watched-one on \S+ after \d+\.\d s: the reader closed the connection\.$",
+            @"^The viewer reader left the stream of session watched-one on \S+ after \d+\.\d s, having been sent \d+ bytes: the reader closed the connection\.$",
             left.Message
         );
         Assert.DoesNotContain(LinesOf(book), line => line.Level is DriverLogLevel.Error or DriverLogLevel.Critical);

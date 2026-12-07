@@ -605,9 +605,9 @@ public sealed class TunerSessionManager(
         if (request.EndsAt is { } cut)
         {
             logger.LogInformation(
-                "Session {SessionId} asked to run until {Asked} and was cut to {Granted}.",
+                "Session {SessionId} asked to run until {Asked:O} and was cut to {Granted:O}.",
                 request.SessionId.Value,
-                cut,
+                cut.ToUniversalTime(),
                 latest
             );
         }
@@ -1510,7 +1510,7 @@ public sealed class TunerSessionManager(
         if (origin.Other is { } other)
         {
             logger.LogInformation(
-                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}; {How} session {Other}.",
+                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt:O}; {How} session {Other}.",
                 session.SessionId.Value,
                 purpose,
                 session.DeviceId,
@@ -1524,7 +1524,7 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogInformation(
-            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}; {How}.",
+            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt:O}; {How}.",
             session.SessionId.Value,
             purpose,
             session.DeviceId,
@@ -1545,7 +1545,7 @@ public sealed class TunerSessionManager(
         if (origin.Other is { } other)
         {
             logger.LogInformation(
-                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}, writing the recording {RecordingId} under {OutputRoot}; {How} session {Other}.",
+                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt:O}, writing the recording {RecordingId} under {OutputRoot}; {How} session {Other}.",
                 session.SessionId.Value,
                 purpose,
                 session.DeviceId,
@@ -1561,7 +1561,7 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogInformation(
-            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}, writing the recording {RecordingId} under {OutputRoot}; {How}.",
+            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt:O}, writing the recording {RecordingId} under {OutputRoot}; {How}.",
             session.SessionId.Value,
             purpose,
             session.DeviceId,
@@ -1734,7 +1734,7 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogInformation(
-            "Session {SessionId} now runs until {EndsAt}.",
+            "Session {SessionId} now runs until {EndsAt:O}.",
             sessionId.Value,
             session.EndsAt
         );
@@ -1763,9 +1763,9 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogInformation(
-            "Session {SessionId} asked to be held until {Asked} and was cut to {Granted}.",
+            "Session {SessionId} asked to be held until {Asked:O} and was cut to {Granted:O}.",
             session.SessionId.Value,
-            asked,
+            asked.ToUniversalTime(),
             latest
         );
 
@@ -2014,7 +2014,7 @@ public sealed class TunerSessionManager(
         if (!plan.Relapsed)
         {
             logger.LogWarning(
-                "The device {DeviceId} failed while serving {SessionId}, so it is not handed out until it opens again; it is tried again at {NextTryAt}.",
+                "The device {DeviceId} failed while serving {SessionId}, so it is not handed out until it opens again; it is tried again at {NextTryAt:O}.",
                 deviceId,
                 session.SessionId.Value,
                 plan.NextTryAt
@@ -2024,7 +2024,7 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogError(
-            "The device {DeviceId} failed again while serving {SessionId} within {RelapseMinutes} minutes of being handed back out, so it waits longer than last time and is tried again at {NextTryAt}.",
+            "The device {DeviceId} failed again while serving {SessionId} within {RelapseMinutes} minutes of being handed back out, so it waits longer than last time and is tried again at {NextTryAt:O}.",
             deviceId,
             session.SessionId.Value,
             RelapseMinutes,
@@ -2178,7 +2178,7 @@ public sealed class TunerSessionManager(
 
         logger.LogWarning(
             cause,
-            "The device {DeviceId} failed to receive {Channels} one after another, so it is not handed out until it opens again; it is tried again at {NextTryAt}.",
+            "The device {DeviceId} failed to receive {Channels} one after another, so it is not handed out until it opens again; it is tried again at {NextTryAt:O}.",
             deviceId,
             string.Join(", ", channels),
             plan.NextTryAt

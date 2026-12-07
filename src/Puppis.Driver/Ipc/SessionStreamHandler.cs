@@ -110,11 +110,12 @@ public static class SessionStreamHandler
             );
 
             logger?.LogInformation(
-                "The {Kind} reader left the stream of session {SessionId} on {DeviceId} after {Seconds:0.0} s: {Why}.",
+                "The {Kind} reader left the stream of session {SessionId} on {DeviceId} after {Seconds:0.0} s, having been sent {BytesSent} bytes: {Why}.",
                 SubscriberKinds.NameOf(kind),
                 session.SessionId.Value,
                 session.DeviceId,
                 Stopwatch.GetElapsedTime(attachedAt).TotalSeconds,
+                subscription.BytesSent,
                 why
             );
         }
@@ -162,6 +163,7 @@ public static class SessionStreamHandler
             await foreach (byte[] chunk in subscription.Reader.ReadAllAsync(leash.Token))
             {
                 await context.Response.Body.WriteAsync(chunk, leash.Token);
+                subscription.CountSent(chunk.Length);
             }
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)

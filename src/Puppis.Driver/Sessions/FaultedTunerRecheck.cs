@@ -177,7 +177,7 @@ public sealed class FaultedTunerRecheck(
 
         logger.LogWarning(
             error,
-            "The faulted device {DeviceId} still could not be opened when it was tried again; it stays faulted and is tried again at {NextTryAt}.",
+            "The faulted device {DeviceId} still could not be opened when it was tried again; it stays faulted and is tried again at {NextTryAt:O}.",
             entry.Device.Id,
             nextTryAt
         );
@@ -200,7 +200,7 @@ public sealed class FaultedTunerRecheck(
         {
             logger.LogError(
                 error,
-                "Trying the faulted device {DeviceId} again failed before it could be opened; it stays faulted and is tried again at {NextTryAt}.",
+                "Trying the faulted device {DeviceId} again failed before it could be opened; it stays faulted and is tried again at {NextTryAt:O}.",
                 entry.Device.Id,
                 nextTryAt
             );

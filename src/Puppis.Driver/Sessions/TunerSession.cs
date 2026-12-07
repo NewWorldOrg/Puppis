@@ -78,6 +78,7 @@ public sealed class TunerSession : IDisposable
     private long firstWrittenAtTicks;
     private long discardedBytes;
     private long resyncs;
+    private long bytesRead;
     private int finished;
     private long headHandedOnAt;
     private volatile bool headHandedOn;
@@ -497,6 +498,8 @@ public sealed class TunerSession : IDisposable
 
                     continue;
                 }
+
+                Interlocked.Add(ref bytesRead, chunk.Length);
 
                 if (chunk.Length is 0)
                 {
@@ -937,11 +940,11 @@ public sealed class TunerSession : IDisposable
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes and is marked failed.",
+                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after reading {BytesRead} bytes from the tuner and is marked failed.",
                 SessionId.Value,
                 purpose,
                 DeviceId,
-                BytesRecorded
+                Interlocked.Read(ref bytesRead)
             );
 
             return;
@@ -951,11 +954,11 @@ public sealed class TunerSession : IDisposable
         {
             log.LogWarning(
                 FailureCause is OperationCanceledException { StackTrace: null } ? null : FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} gave its tuner up after {BytesRecorded} bytes: {Detail}",
+                "Session {SessionId} ({Purpose}) on {DeviceId} gave its tuner up after reading {BytesRead} bytes from it: {Detail}",
                 SessionId.Value,
                 purpose,
                 DeviceId,
-                BytesRecorded,
+                Interlocked.Read(ref bytesRead),
                 FailureCause?.Message
             );
 
@@ -966,24 +969,24 @@ public sealed class TunerSession : IDisposable
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after {BytesRecorded} bytes.",
+                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after reading {BytesRead} bytes from the tuner.",
                 SessionId.Value,
                 purpose,
                 DeviceId,
                 StopReason,
-                BytesRecorded
+                Interlocked.Read(ref bytesRead)
             );
 
             return;
         }
 
         log.LogInformation(
-            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes.",
+            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after reading {BytesRead} bytes from the tuner.",
             SessionId.Value,
             purpose,
             DeviceId,
             StopReason,
-            BytesRecorded
+            Interlocked.Read(ref bytesRead)
         );
     }
 

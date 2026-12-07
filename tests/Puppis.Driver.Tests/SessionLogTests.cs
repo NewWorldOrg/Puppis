@@ -125,6 +125,35 @@ public sealed class SessionLogTests : IDisposable
             new ReadsButWillNotClose(tuning.PhysicalChannel);
     }
 
+    private sealed class CountsWhatItGives : ITunerDeviceFactory
+    {
+        private long given;
+
+        public long Given => Interlocked.Read(ref given);
+
+        public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
+            new Counted(this, tuning.PhysicalChannel);
+
+        private sealed class Counted(CountsWhatItGives owner, int channel) : ITunerDevice
+        {
+            private readonly FakeTunerDevice inner = new(channel);
+
+            public long Overflows => inner.Overflows;
+
+            public byte[] Read(int count, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                byte[] bytes = inner.Read(count, cancellationToken);
+                Interlocked.Add(ref owner.given, bytes.Length);
+
+                return bytes;
+            }
+
+            public void Dispose() => inner.Dispose();
+        }
+    }
+
     private sealed class NothingToCheck : ITunerDeviceCheck
     {
         public void Check(DeviceSettings device)
@@ -216,6 +245,7 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal(session.EndsAt, line.Values["EndsAt"]);
         Assert.Equal("the tuner was opened afresh", line.Values["How"]);
         Assert.False(line.Values.ContainsKey("RecordingId"));
+        Assert.EndsWith(" until 2026-08-14T01:00:00.0000000+00:00; the tuner was opened afresh.", line.Message, StringComparison.Ordinal);
 
         await StoppedAsync(session);
     }
@@ -233,6 +263,7 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("k-s-1", line.Values["RecordingId"]);
         Assert.Equal("primary", line.Values["OutputRoot"]);
         Assert.Equal(session.EndsAt, line.Values["EndsAt"]);
+        Assert.Contains(" until 2026-08-13T22:00:00.0000000+00:00, writing the recording k-s-1 under primary; ", line.Message, StringComparison.Ordinal);
 
         await StoppedAsync(session);
     }
@@ -250,6 +281,7 @@ public sealed class SessionLogTests : IDisposable
         CapturedLine line = TheLineAbout("started on", "rider");
         Assert.Equal("it reads the stream through", line.Values["How"]);
         Assert.Equal("host", line.Values["Other"]);
+        Assert.EndsWith(" until 2026-08-14T01:00:00.0000000+00:00; it reads the stream through session host.", line.Message, StringComparison.Ordinal);
 
         await StoppedAsync(rider, host);
     }
@@ -268,6 +300,11 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("it took the tuner over from", line.Values["How"]);
         Assert.Equal("viewer", line.Values["Other"]);
         Assert.Equal("k-rec", line.Values["RecordingId"]);
+        Assert.EndsWith(
+            " until 2026-08-13T22:00:00.0000000+00:00, writing the recording k-rec under primary; it took the tuner over from session viewer.",
+            line.Message,
+            StringComparison.Ordinal
+        );
 
         await StoppedAsync(viewer, recording);
     }
@@ -284,6 +321,92 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("the tuner was already open on this channel", TheLineAbout("started on", "second").Values["How"]);
 
         await StoppedAsync(second);
+    }
+
+    [Fact]
+    public async Task ASessionAskedToRunPastWhatItsPurposeIsGivenSaysBothEndsAsUtcTimesHoweverTheRequestWroteItsOwn()
+    {
+        TunerSessionManager manager = Manager();
+        var asked = new DateTimeOffset(2026, 8, 14, 8, 0, 0, TimeSpan.FromHours(9));
+
+        SessionStart start = manager.Begin(Request("guide", SessionPurpose.Survey) with { EndsAt = asked });
+
+        Assert.True(start.TryGetSession(out TunerSession? session), $"{start.Refusal}: {start.Detail}");
+
+        CapturedLine line = TheLineAbout("asked to run until", "guide");
+        Assert.Equal(asked, line.Values["Asked"]);
+        Assert.Equal(session.EndsAt, line.Values["Granted"]);
+        Assert.Equal(
+            "Session guide asked to run until 2026-08-13T23:00:00.0000000+00:00 and was cut to 2026-08-13T21:30:00.0000000+00:00.",
+            line.Message
+        );
+
+        await StoppedAsync(session);
+    }
+
+    [Fact]
+    public async Task ARecordingGivenALaterEndSaysTheNewEndAsAUtcTime()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Recording);
+
+        SessionExtension longer = manager.Extend(
+            session.SessionId,
+            new ExtendSessionRequest { EndsAt = new DateTimeOffset(2026, 8, 14, 8, 0, 0, TimeSpan.FromHours(9)) }
+        );
+
+        Assert.Equal(SessionExtendOutcome.Extended, longer.Outcome);
+
+        CapturedLine line = TheLineAbout("now runs until", "s-1");
+        Assert.Equal(session.EndsAt, line.Values["EndsAt"]);
+        Assert.Equal("Session s-1 now runs until 2026-08-13T23:00:00.0000000+00:00.", line.Message);
+
+        await StoppedAsync(session);
+    }
+
+    [Fact]
+    public async Task AViewingHeldNoFurtherThanItsWindowSaysBothEndsAsUtcTimesHoweverTheRequestWroteItsOwn()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Live);
+        var asked = new DateTimeOffset(2026, 8, 14, 16, 0, 0, TimeSpan.FromHours(9));
+
+        clock.Advance(TimeSpan.FromMinutes(30));
+        SessionExtension held = manager.Extend(session.SessionId, new ExtendSessionRequest { EndsAt = asked });
+
+        Assert.Equal(SessionExtendOutcome.Extended, held.Outcome);
+
+        CapturedLine line = TheLineAbout("asked to be held until", "s-1");
+        Assert.Equal(asked, line.Values["Asked"]);
+        Assert.Equal(session.EndsAt, line.Values["Granted"]);
+        Assert.Equal(
+            "Session s-1 asked to be held until 2026-08-14T07:00:00.0000000+00:00 and was cut to 2026-08-14T01:30:00.0000000+00:00.",
+            line.Message
+        );
+
+        await StoppedAsync(session);
+    }
+
+    [Theory]
+    [InlineData(SessionPurpose.Live, "live")]
+    [InlineData(SessionPurpose.Survey, "survey")]
+    public async Task ASessionThatWritesNoRecordingSaysAsItEndsHowManyBytesItReadFromTheTuner(SessionPurpose purpose, string named)
+    {
+        var factory = new CountsWhatItGives();
+        TunerSessionManager manager = Manager(factory);
+        TunerSession session = Started(manager, "s-1", purpose);
+
+        Assert.True(SpinWait.SpinUntil(() => factory.Given > 0, Deadlock), "The session read nothing from its tuner.");
+        await StoppedAsync(session);
+
+        CapturedLine line = TheLineAbout("ended (", "s-1");
+        Assert.Equal(0, session.BytesRecorded);
+        Assert.Equal(factory.Given, line.Values["BytesRead"]);
+        Assert.False(line.Values.ContainsKey("BytesRecorded"));
+        Assert.Equal(
+            $"Session s-1 ({named}) on adapter0 ended (Requested) after reading {factory.Given} bytes from the tuner.",
+            line.Message
+        );
     }
 
     [Fact]
@@ -315,6 +438,8 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("recording", line.Values["Purpose"]);
         Assert.Equal("k-s-1", line.Values["RecordingId"]);
         Assert.Equal(session.BytesRecorded, line.Values["BytesRecorded"]);
+        Assert.False(line.Values.ContainsKey("BytesRead"));
+        Assert.EndsWith($" after {session.BytesRecorded} bytes of the recording k-s-1.", line.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -348,6 +473,13 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("live", line.Values["Purpose"]);
         Assert.Equal(SessionStopReason.DeviceFailed, line.Values["StopReason"]);
         Assert.False(line.Values.ContainsKey("RecordingId"));
+        Assert.Equal(3L * TunerSession.DefaultChunkSize, line.Values["BytesRead"]);
+        Assert.False(line.Values.ContainsKey("BytesRecorded"));
+        Assert.EndsWith(
+            $" failed (DeviceFailed) after reading {3L * TunerSession.DefaultChunkSize} bytes from the tuner.",
+            line.Message,
+            StringComparison.Ordinal
+        );
     }
 
     [Fact]
@@ -367,6 +499,13 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("survey", line.Values["Purpose"]);
         Assert.Equal("adapter0", line.Values["DeviceId"]);
         Assert.Equal(guide.FailureCause!.Message, line.Values["Detail"]);
+        Assert.IsType<long>(line.Values["BytesRead"]);
+        Assert.False(line.Values.ContainsKey("BytesRecorded"));
+        Assert.StartsWith(
+            $"Session guide (survey) on adapter0 gave its tuner up after reading {line.Values["BytesRead"]} bytes from it: ",
+            line.Message,
+            StringComparison.Ordinal
+        );
 
         Assert.DoesNotContain(log.Entries, entry => entry.Level is LogLevel.Error);
         Assert.Single(log.Entries, entry => entry.Level is LogLevel.Warning);
@@ -470,6 +609,8 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal(LogLevel.Warning, line.Level);
         Assert.Equal(TuningFailure.NoLock, Assert.IsType<DvbDeviceException>(line.Exception).Failure);
         Assert.Equal("adapter0", line.Values["DeviceId"]);
+        Assert.Equal(Start + FaultedTunerRecheck.Intervals[0], line.Values["NextTryAt"]);
+        Assert.EndsWith(" it is tried again at 2026-08-13T21:01:00.0000000+00:00.", line.Message, StringComparison.Ordinal);
     }
 
     [Fact]
