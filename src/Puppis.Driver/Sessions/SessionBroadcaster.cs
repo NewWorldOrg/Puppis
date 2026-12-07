@@ -35,6 +35,7 @@ public sealed record ViewerLoss(int Wire, long ChunksDropped, bool StillReading)
 public sealed class SessionSubscription
 {
     private long droppedChunks;
+    private long bytesSent;
 
     internal SessionSubscription(SubscriberKind kind, Channel<byte[]> channel, bool waitsForEveryProgramme)
     {
@@ -63,7 +64,11 @@ public sealed class SessionSubscription
 
     public long DroppedChunks => Interlocked.Read(ref droppedChunks);
 
+    public long BytesSent => Interlocked.Read(ref bytesSent);
+
     internal long CountDrop() => Interlocked.Increment(ref droppedChunks);
+
+    internal void CountSent(int bytes) => Interlocked.Add(ref bytesSent, bytes);
 }
 
 public sealed class SessionBroadcaster(
