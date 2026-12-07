@@ -583,7 +583,16 @@ public static class DriverConfigurationReader
             return false;
         }
 
-        string resolved = ResolveLinks(value!);
+        string resolved;
+
+        try
+        {
+            resolved = ResolveLinks(value!);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
 
         return resolved.StartsWith(root, StringComparison.Ordinal)
             && resolved.Length > root.Length;

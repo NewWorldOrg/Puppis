@@ -121,6 +121,31 @@ public sealed class DriverConfigurationTests
     }
 
     [Fact]
+    public void ASocketPathThatNoFilesystemCanHoldIsAProblemOfThatSettingAndNotAnException()
+    {
+        DriverConfigurationResult result = Read(
+            Complete.Replace("/run/carina/driver.sock", "/run/carina/dri\\u0000ver.sock", StringComparison.Ordinal)
+        );
+
+        Assert.Null(result.Configuration);
+        Assert.StartsWith("socketPath: expected a path under /run/", Assert.Single(result.Problems), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADevicePathThatNoFilesystemCanHoldIsAProblemOfThatSettingAndNotAnException()
+    {
+        DriverConfigurationResult result = Read(
+            Complete
+                .Replace("\"backend\": \"fake\"", "\"backend\": \"dvb\"", StringComparison.Ordinal)
+                .Replace("/dev/dvb/adapter0/frontend0", "/dev/dvb/adap\\u0000ter0/frontend0", StringComparison.Ordinal)
+        );
+
+        Assert.Null(result.Configuration);
+        Assert.Contains(result.Problems, problem => problem.StartsWith("devices[0].devicePath: expected a path under /dev/", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Problems, problem => problem.StartsWith("file:", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AnUnreadableFileIsAProblemAndNotAnException()
     {
         DriverConfigurationResult result = Read("{ this is not json");

@@ -9,24 +9,34 @@ string? configurationPath = DriverStartup.ConfigurationPath();
 
 if (args is ["--shutdown-budget"])
 {
-    DriverConfigurationResult declared = DriverConfigurationReader.ReadFile(
-        configurationPath,
-        checkTheFilesystem: false
-    );
-
-    if (!declared.TryGetConfiguration(out DriverConfiguration? planned, out _))
+    if (
+        !DriverStartup.TryReadConfiguration(
+            () => DriverConfigurationReader.ReadFile(configurationPath, checkTheFilesystem: false),
+            Console.Error,
+            configurationPath,
+            out DriverConfiguration? planned,
+            out int unplanned
+        )
+    )
     {
-        return DriverStartup.Report(declared, Console.Error, configurationPath);
+        return unplanned;
     }
 
     Console.Out.WriteLine(DriverShutdownBudget.From(planned).TotalSeconds);
     return 0;
 }
 
-DriverConfigurationResult result = DriverConfigurationReader.ReadFile(configurationPath);
-if (!result.TryGetConfiguration(out DriverConfiguration? configuration, out _))
+if (
+    !DriverStartup.TryReadConfiguration(
+        () => DriverConfigurationReader.ReadFile(configurationPath),
+        Console.Error,
+        configurationPath,
+        out DriverConfiguration? configuration,
+        out int unusable
+    )
+)
 {
-    return DriverStartup.Report(result, Console.Error, configurationPath);
+    return unusable;
 }
 
 if (args is ["--probe"])
