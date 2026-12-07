@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
+using Microsoft.Extensions.Logging;
+
+using Puppis.Contracts;
 using Puppis.Driver.CardLending;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
@@ -167,6 +170,98 @@ public sealed class BorrowedCardTests
         );
 
         Assert.Null(cards.Open(HeadHold.EveryProgramme));
+    }
+
+    [Fact]
+    public void BorrowedCardsThatCannotReachTheLenderHandTheReasonToTheTunerThatAskedAndWriteNoLineThemselves()
+    {
+        var log = new CapturingLogger<BorrowedCards>();
+        var unreachable = new DescramblingException("The lender did not answer.", DescramblingFailure.LenderUnreachable);
+        BorrowedCards cards = BorrowedCards.Over(() => throw unreachable, log);
+
+        CardAnswer answer = cards.Ask(HeadHold.EveryProgramme, new TunedStream("tuner-a", "physical channel 27"));
+
+        Assert.Null(answer.Descrambler);
+        Assert.Same(unreachable, answer.Unanswered);
+        Assert.Empty(log.Entries);
+        Assert.Equal(CardProblem.LenderUnreachable, cards.Inspect().Problem);
+    }
+
+    [Fact]
+    public void BorrowedCardsNameTheTunerAndTheChannelOnTheLinesOfTheDescramblerTheyOpen()
+    {
+        var log = new CapturingLogger<BorrowedCards>();
+        using CardLender lender = Lender();
+        BorrowedCards cards = BorrowedCards.Over(() => BorrowedCard.Open(Loan, new InMemoryLending(lender)), log);
+        byte[] stream = new SyntheticScrambledStream().Pat((1, 0x0101)).Pmt(0x0101, 1, 0x0901, [(0x0111, null)]).Ecm(0x0901, Ecm).Input;
+
+        CardAnswer answer = cards.Ask(HeadHold.WhatIsHeld, new TunedStream("tuner-a", "physical channel 27"));
+
+        using (answer.Descrambler)
+        {
+            answer.Descrambler!.Descramble(stream);
+        }
+
+        Assert.Null(answer.Unanswered);
+        Assert.NotEmpty(log.Entries);
+        Assert.All(
+            log.Entries,
+            entry =>
+            {
+                Assert.Equal("tuner-a", entry.Values["DeviceId"]);
+                Assert.Equal("physical channel 27", entry.Values["Channel"]);
+            }
+        );
+    }
+
+    [Fact]
+    public void ADriverThatBorrowsSaysSoAsItStartsWithTheLenderAndTheNameItAsksBy()
+    {
+        var log = new CapturingLogger<BorrowedCards>();
+
+        BorrowedCards.From(Loan, log);
+
+        CapturedLine line = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Information, line.Level);
+        Assert.StartsWith("This driver borrows a card from the lender at {Lender}, asking for it as {HostName};", line.Template, StringComparison.Ordinal);
+        Assert.Equal(Loan.Lender, line.Values["Lender"]);
+        Assert.Equal(Host, line.Values["HostName"]);
+        Assert.Null(line.Exception);
+        Assert.DoesNotContain("a household key", line.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ALenderThatCannotBeReachedIsTheCardNotAnsweringAndCarriesWhatBrokeTheConnection()
+    {
+        var broke = new HttpRequestException("synthetic: the connection was refused");
+
+        DescramblingException unreachable = Assert.Throws<DescramblingException>(
+            () => BorrowedCard.Open(Loan, new Failing(broke))
+        );
+
+        Assert.Equal(DescramblingFailure.LenderUnreachable, unreachable.Failure);
+        Assert.Same(broke, unreachable.InnerException);
+    }
+
+    [Fact]
+    public void AConnectionToTheLenderThatBreaksCarriesWhatBrokeIt()
+    {
+        var broke = new IOException("synthetic: the connection was reset");
+
+        DescramblingException unreachable = Assert.Throws<DescramblingException>(
+            () => BorrowedCard.Open(Loan, new Failing(broke))
+        );
+
+        Assert.Equal(DescramblingFailure.LenderUnreachable, unreachable.Failure);
+        Assert.Same(broke, unreachable.InnerException);
+    }
+
+    private sealed class Failing(Exception failure) : HttpMessageHandler
+    {
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) => throw failure;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromException<HttpResponseMessage>(failure);
     }
 }
 

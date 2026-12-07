@@ -85,7 +85,14 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
             return NoDescrambling.Instance;
         }
 
-        Descramblers descramblers = new(library.Open, logger, clock);
+        return Probe(library.Open, logger, clock);
+    }
+
+    public static Descramblers Probe(Func<ISmartCardService> openService, ILogger? logger, TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(openService);
+
+        Descramblers descramblers = new(openService, logger, clock);
 
         try
         {

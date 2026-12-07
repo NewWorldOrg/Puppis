@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 using Puppis.Driver.Descrambling;
 
 namespace Puppis.Driver.Tests;
@@ -137,6 +139,57 @@ public sealed class ConditionalAccessCardTests
         Assert.True(answer.Granted);
         Assert.Equal(1, card.Reconnects);
         Assert.Equal([0x30, 0x34, 0x30, 0x34], card.Commands.Select(command => command[1]));
+    }
+
+    [Theory]
+    [InlineData(SmartCardCodes.ResetCard)]
+    [InlineData(SmartCardCodes.RemovedCard)]
+    public void ACardResetBySomebodyElseThatAnswersAgainLeavesOneWarningThatCarriesTheResetAndNothingOfTheCard(uint code)
+    {
+        var log = new CapturingLogger<ConditionalAccessCard>();
+        FakeSmartCardService service = FakeSmartCardService.WithOneCard(out FakeCardConnection card);
+        using ConditionalAccessCard opened = ConditionalAccessCard.Open(service, logger: log);
+        card.Failures.Enqueue(code);
+
+        Assert.True(opened.Answer(SyntheticEcm).Granted);
+
+        CapturedLine warning = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal(
+            "The card in the reader {Reader} was reset while it was asked for {What}; it was reconnected and set up afresh, and it answered.",
+            warning.Template
+        );
+        Assert.Equal(code, Assert.IsType<SmartCardException>(warning.Exception).Code);
+        Assert.Equal("an ECM", warning.Values["What"]);
+        Assert.All(
+            new[]
+            {
+                Convert.ToHexString(SyntheticEcm),
+                Convert.ToHexString(SyntheticCardKeys.CardId),
+                Convert.ToHexString(SyntheticCardKeys.SystemKey),
+                Convert.ToHexString(SyntheticCardKeys.PairFor(SyntheticEcm)),
+            },
+            secret => Assert.DoesNotContain(secret, $"{warning.Message}\n{warning.Exception}", StringComparison.OrdinalIgnoreCase)
+        );
+
+        Assert.True(opened.Answer(SyntheticEcm).Granted);
+
+        Assert.Single(log.Entries);
+    }
+
+    [Fact]
+    public void ACardThatIsResetAndDoesNotAnswerAgainLeavesNoLineHereBecauseItsFailureIsThrown()
+    {
+        var log = new CapturingLogger<ConditionalAccessCard>();
+        FakeSmartCardService service = FakeSmartCardService.WithOneCard(out FakeCardConnection card);
+        using ConditionalAccessCard opened = ConditionalAccessCard.Open(service, logger: log);
+        card.Failures.Enqueue(SmartCardCodes.RemovedCard);
+        card.Failures.Enqueue(SmartCardCodes.NoSmartCard);
+
+        DescramblingException failure = Assert.Throws<DescramblingException>(() => opened.Answer(SyntheticEcm));
+
+        Assert.IsType<SmartCardException>(failure.InnerException);
+        Assert.Empty(log.Entries);
     }
 
     [Fact]
