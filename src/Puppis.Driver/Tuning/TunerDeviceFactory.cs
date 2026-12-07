@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb;
 using Puppis.Driver.Tuning.Usb.Bridge;
@@ -79,6 +80,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
     private bool disposed;
     private readonly Dt295Keeper keeper = new();
     private readonly Lock opening = new();
+    private readonly LastingFailures slotsUnseen = new();
     private readonly TunerBackend backend;
     private readonly TimeProvider time;
     private readonly Lazy<IDvbSystemCalls> systemCalls;
@@ -406,6 +408,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         {
             slots?.Absent(deviceId);
             keeper.LetGo(deviceId);
+            slotsUnseen.Passed(deviceId);
 
             return;
         }
@@ -417,25 +420,52 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         try
         {
-            string path = UsbPathOf(device);
-
-            if (usbHost.Value.ModelAt(path) != Dt295TunerDevice.Model)
-            {
-                slots.Absent(deviceId);
-
-                return;
-            }
-
-            slots.Present(deviceId, keeper.Holds(deviceId) || slots.Knows(deviceId) ? null : PeekAtTheSlot(path));
+            LookAtTheSlot(slots, device, deviceId);
         }
         catch (Exception failed) when (failed is DvbDeviceException or IOException or UnauthorizedAccessException)
         {
-            logger?.LogWarning(
-                failed,
-                "devices['{DeviceId}']: whether the tuner holds a card could not be looked at, so what was last known about its card slot stands until the next look.",
+            SayTheSlotCouldNotBeLookedAt(deviceId, failed);
+
+            return;
+        }
+
+        if (slotsUnseen.Passed(deviceId))
+        {
+            logger?.LogInformation("devices['{DeviceId}']: whether the tuner holds a card can be looked at again.", deviceId);
+        }
+    }
+
+    private void LookAtTheSlot(SlotCards slots, DeviceSettings device, string deviceId)
+    {
+        string path = UsbPathOf(device);
+
+        if (usbHost.Value.ModelAt(path) != Dt295TunerDevice.Model)
+        {
+            slots.Absent(deviceId);
+
+            return;
+        }
+
+        slots.Present(deviceId, keeper.Holds(deviceId) || slots.Knows(deviceId) ? null : PeekAtTheSlot(path));
+    }
+
+    private void SayTheSlotCouldNotBeLookedAt(string deviceId, Exception failed)
+    {
+        if (!slotsUnseen.IsNew(deviceId, failed))
+        {
+            logger?.LogDebug(
+                "devices['{DeviceId}']: whether the tuner holds a card could still not be looked at, in the way already written.",
                 deviceId
             );
+
+            return;
         }
+
+        logger?.LogWarning(
+            failed,
+            "devices['{DeviceId}']: whether the tuner holds a card could not be looked at, so what was last known about its card slot stands; this is not written again until the failure changes or the slot can be looked at.",
+            deviceId
+        );
     }
 
     private bool? PeekAtTheSlot(string path)
