@@ -264,6 +264,7 @@ public static class DriverHost
 
         WebApplication app = builder.Build();
 
+        EndpointBoundary.Guard(app);
         DriverApi.Map(app);
 
         return DriverHostResult.Serving(app);

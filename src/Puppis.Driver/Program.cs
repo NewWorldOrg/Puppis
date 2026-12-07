@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Puppis.Driver;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Ipc;
+using Puppis.Driver.Logs;
 
 string? configurationPath = DriverStartup.ConfigurationPath();
 
@@ -65,12 +66,16 @@ if (!built.TryGetHost(out IHost? host))
 
 using (host)
 {
+    using ProcessBoundary boundary = ProcessBoundary.Watch(host.Services.GetRequiredService<ILoggerFactory>());
+
     try
     {
         await host.RunAsync();
     }
     catch (Exception error)
     {
+        boundary.HostFailed(error);
+
         return DriverStartup.ReportFailure(error, Console.Error);
     }
 }

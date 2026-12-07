@@ -362,11 +362,28 @@ public sealed class OneRecordingWriterFactory(IRecordingWriter writer) : IRecord
     public IRecordingWriter Open(string recordingsDirectory, string recordingId) => writer;
 }
 
+public sealed record CapturedLine(
+    LogLevel Level,
+    string Message,
+    Exception? Exception,
+    IReadOnlyDictionary<string, object?> Values
+)
+{
+    public const string TemplateKey = "{OriginalFormat}";
+
+    public string Template => Values.TryGetValue(TemplateKey, out object? template) ? template as string ?? string.Empty : string.Empty;
+}
+
 public sealed class CapturingLogger<T> : ILogger<T>
 {
-    private readonly ConcurrentQueue<string> lines = new();
+    private readonly ConcurrentQueue<CapturedLine> entries = new();
 
-    public IReadOnlyCollection<string> Lines => [.. lines];
+    public IReadOnlyCollection<string> Lines => [.. entries.Select(entry => $"{entry.Level} {entry.Message}")];
+
+    public IReadOnlyList<CapturedLine> Entries => [.. entries];
+
+    public IReadOnlyList<CapturedLine> Saying(string partOfTheTemplate) =>
+        [.. entries.Where(entry => entry.Template.Contains(partOfTheTemplate, StringComparison.Ordinal))];
 
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
@@ -379,7 +396,12 @@ public sealed class CapturingLogger<T> : ILogger<T>
         TState state,
         Exception? exception,
         Func<TState, Exception?, string> formatter
-    ) => lines.Enqueue($"{logLevel} {formatter(state, exception)}");
+    ) => entries.Enqueue(new CapturedLine(logLevel, formatter(state, exception), exception, ValuesOf(state)));
+
+    private static Dictionary<string, object?> ValuesOf<TState>(TState state) =>
+        state is IEnumerable<KeyValuePair<string, object?>> pairs
+            ? pairs.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+            : new Dictionary<string, object?>(StringComparer.Ordinal);
 }
 
 public sealed class SteppedTimeProvider(DateTimeOffset start) : TimeProvider
