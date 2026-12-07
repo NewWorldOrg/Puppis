@@ -769,7 +769,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
         );
         ReportTheCard(deviceId, tunerOpen, time.GetElapsedTime(began, Volatile.Read(ref cardAnswered)), descrambler);
 
-        return Unscrambling(opened, descrambler, cards, hold);
+        return Unscrambling(opened, descrambler, cards, hold, deviceId);
     }
 
     private void ReportTheCard(string deviceId, TimeSpan tuned, TimeSpan card, IDescrambler? descrambler) =>
@@ -802,7 +802,13 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
     private IDescramblerFactory Shared => descramblers is SlotCards ? NoDescrambling.Instance : descramblers;
 
-    private ITunerDevice Unscrambling(ITunerDevice opened, IDescrambler? descrambler, IDescramblerFactory cards, HeadHold hold)
+    private ITunerDevice Unscrambling(
+        ITunerDevice opened,
+        IDescrambler? descrambler,
+        IDescramblerFactory cards,
+        HeadHold hold,
+        string deviceId
+    )
     {
         if (descrambler is null)
         {
@@ -813,7 +819,7 @@ public sealed class TunerDeviceFactory : ITunerDeviceFactory, ITunerDeviceCheck,
 
         try
         {
-            return new DescramblingTunerDevice(opened, descrambler, cards, time, logger, hold);
+            return new DescramblingTunerDevice(opened, descrambler, cards, time, logger, hold, deviceId);
         }
         catch
         {

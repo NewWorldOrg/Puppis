@@ -181,7 +181,11 @@ public static class DriverHost
         builder.Services.AddSingleton(provider =>
             new TunerHardwareBook(configuration, provider.GetRequiredService<TimeProvider>())
         );
-        builder.Services.AddSingleton(_ => new TunerLedgerStore(configuration, configurationPath));
+        builder.Services.AddSingleton(provider => new TunerLedgerStore(
+            configuration,
+            configurationPath,
+            provider.GetRequiredService<ILogger<TunerLedgerStore>>()
+        ));
         builder.Services.AddSingleton<IRecordingWriterFactory, RecordingWriterFactory>();
         builder.Services.AddSingleton<DriverEventHub>();
         builder.Services.AddSingleton(provider => new DiagnosticsStore(
