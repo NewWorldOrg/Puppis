@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Sessions;
 using Puppis.Driver.Tuning;
 using Puppis.Driver.Tuning.Dvb;
@@ -39,6 +40,7 @@ public sealed class IdleReceptionMeasurer(
     private readonly TimeSpan looking = looksEvery ?? LooksEvery;
     private readonly Lock gate = new();
     private readonly Dictionary<string, DateTimeOffset> couldNotBeOpened = new(StringComparer.Ordinal);
+    private readonly HashSet<string> gaveNoReadings = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource stopRequested = new();
     private ITimer? timer;
     private Task running = Task.CompletedTask;
@@ -64,21 +66,17 @@ public sealed class IdleReceptionMeasurer(
             return Task.CompletedTask;
         }
 
-        timer = clock.CreateTimer(_ => Look(), null, looking, looking);
+        timer = clock.CreateTimer(
+            TimerBoundary.Around(
+                () => StartMeasuringIfSomethingIsDue(clock.GetUtcNow()),
+                failed => logger.LogError(failed, "Looking for an idle tuner to measure failed; the next look tries again.")
+            ),
+            null,
+            looking,
+            looking
+        );
 
         return Task.CompletedTask;
-    }
-
-    private void Look()
-    {
-        try
-        {
-            StartMeasuringIfSomethingIsDue(clock.GetUtcNow());
-        }
-        catch (Exception failed)
-        {
-            logger.LogError(failed, "Looking for an idle tuner to measure failed; the next look tries again.");
-        }
     }
 
     private void StartMeasuringIfSomethingIsDue(DateTimeOffset now)
@@ -105,17 +103,11 @@ public sealed class IdleReceptionMeasurer(
         }
     }
 
-    private void MeasureQuietly()
-    {
-        try
-        {
-            MeasureIfDue();
-        }
-        catch (Exception failed)
-        {
-            logger.LogError(failed, "Measuring an idle tuner failed in a way nothing foresaw; the next look tries again.");
-        }
-    }
+    private void MeasureQuietly() =>
+        TimerBoundary.Run(
+            () => MeasureIfDue(),
+            failed => logger.LogError(failed, "Measuring an idle tuner failed in a way nothing foresaw; the next look tries again.")
+        );
 
     public IdleMeasurement? MeasureIfDue()
     {
@@ -242,15 +234,23 @@ public sealed class IdleReceptionMeasurer(
             }
         }
 
-        IdleMeasurement measurement = Conclude(device.Id!, channel, undisturbed ? reading : Reading.Interrupted);
+        Reading landed = undisturbed ? reading : Reading.Interrupted;
+        IdleMeasurement measurement = Conclude(device.Id!, channel, landed);
 
         Interlocked.Increment(ref measurement.End is IdleMeasurementEnd.Interrupted ? ref interrupted : ref finished);
+        SayWhetherItsSignalCouldBeRead(measurement, landed);
         Say(measurement);
 
         return measurement;
     }
 
-    private sealed record Reading(IdleMeasurementEnd End, bool Locked = false, double? CarrierToNoise = null, Exception? Cause = null)
+    private sealed record Reading(
+        IdleMeasurementEnd End,
+        bool Locked = false,
+        double? CarrierToNoise = null,
+        Exception? Cause = null,
+        DvbDeviceException? NothingRead = null
+    )
     {
         public static readonly Reading Interrupted = new(IdleMeasurementEnd.Interrupted);
     }
@@ -268,7 +268,11 @@ public sealed class IdleReceptionMeasurer(
         {
             return new Reading(IdleMeasurementEnd.Kept);
         }
-        catch (Exception failed) when (failed is not OutOfMemoryException)
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            return Reading.Interrupted;
+        }
+        catch (Exception failed) when (failed is DvbDeviceException or IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
             return Stopped(stopping) ?? new Reading(IdleMeasurementEnd.NotOpened, Cause: failed);
         }
@@ -279,7 +283,11 @@ public sealed class IdleReceptionMeasurer(
             {
                 return ReadTheSignal(probe, stopping);
             }
-            catch (Exception failed) when (failed is not OutOfMemoryException)
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            {
+                return Reading.Interrupted;
+            }
+            catch (Exception failed) when (failed is DvbDeviceException or IOException or ObjectDisposedException)
             {
                 return Stopped(stopping) ?? new Reading(IdleMeasurementEnd.DeviceFailed, Cause: failed);
             }
@@ -292,12 +300,13 @@ public sealed class IdleReceptionMeasurer(
     private Reading ReadTheSignal(IReceptionProbe probe, CancellationToken stopping)
     {
         List<SignalQuality> read = [];
+        DvbDeviceException? unread = null;
 
         for (int reading = 0; reading < Readings; reading++)
         {
             stopping.ThrowIfCancellationRequested();
 
-            if (Measured(probe) is { } quality)
+            if (Measured(probe, ref unread) is { } quality)
             {
                 read.Add(quality);
             }
@@ -310,17 +319,24 @@ public sealed class IdleReceptionMeasurer(
 
         bool locked = read.Count is 0 || read.Exists(quality => quality.HasLock);
 
-        return new Reading(IdleMeasurementEnd.Kept, locked, locked ? Median.Of(CarrierToNoiseOf(read)) : null);
+        return new Reading(
+            IdleMeasurementEnd.Kept,
+            locked,
+            locked ? Median.Of(CarrierToNoiseOf(read)) : null,
+            NothingRead: read.Count is 0 ? unread : null
+        );
     }
 
-    private static SignalQuality? Measured(IReceptionProbe probe)
+    private static SignalQuality? Measured(IReceptionProbe probe, ref DvbDeviceException? unread)
     {
         try
         {
             return probe.Measure();
         }
-        catch (DvbDeviceException)
+        catch (DvbDeviceException failed)
         {
+            unread = failed;
+
             return null;
         }
     }
@@ -364,11 +380,11 @@ public sealed class IdleReceptionMeasurer(
                 }
 
                 logger.LogWarning(
-                    "The tuner {DeviceId} could not be opened to be measured on {Channel}, so it is not measured again for {Hours} hours: {Why}",
+                    reading.Cause,
+                    "The tuner {DeviceId} could not be opened to be measured on {Channel}, so it is not measured again for {Hours} hours.",
                     deviceId,
                     channel,
-                    ReceptionBook.RetryAfter.TotalHours,
-                    reading.Cause?.Message
+                    ReceptionBook.RetryAfter.TotalHours
                 );
                 manager.LookAgainAt(deviceId);
 
@@ -376,6 +392,46 @@ public sealed class IdleReceptionMeasurer(
         }
 
         return new IdleMeasurement(deviceId, channel, reading.End);
+    }
+
+    private void SayWhetherItsSignalCouldBeRead(IdleMeasurement measurement, Reading reading)
+    {
+        if (reading.End is not IdleMeasurementEnd.Kept)
+        {
+            return;
+        }
+
+        bool nothingRead = reading.NothingRead is not null;
+        bool changed;
+
+        lock (gate)
+        {
+            changed = nothingRead ? gaveNoReadings.Add(measurement.DeviceId) : gaveNoReadings.Remove(measurement.DeviceId);
+        }
+
+        if (!changed)
+        {
+            return;
+        }
+
+        if (nothingRead)
+        {
+            logger.LogWarning(
+                reading.NothingRead,
+                "The tuner {DeviceId} locked on {Channel} while nobody was on it, and none of the {Readings} readings of its signal could be read, so it is written down as locked with no carrier to noise; this is not written again until its signal has been read.",
+                measurement.DeviceId,
+                measurement.Channel,
+                Readings
+            );
+
+            return;
+        }
+
+        logger.LogInformation(
+            "The signal of the tuner {DeviceId} could be read again while it was measured on {Channel}.",
+            measurement.DeviceId,
+            measurement.Channel
+        );
     }
 
     private void Say(IdleMeasurement measurement)

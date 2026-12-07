@@ -69,7 +69,7 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
             return () => throw new DescramblingException(whyNot);
         }
 
-        return () => OpenCard(library.Open, settled: null);
+        return () => OpenCard(library.Open, settled: null, logger);
     }
 
     public static IDescramblerFactory Probe(ILogger? logger, TimeProvider? clock = null)
@@ -99,8 +99,8 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
         {
             descramblers.Missed(error);
             logger?.LogWarning(
-                "No card answered the reader when this driver started, so it asks again as each tuner opens and while one is being read: {Why}",
-                error.Message
+                error,
+                "No card answered the reader when this driver started, so it asks again as each tuner opens and while one is being read."
             );
         }
 
@@ -111,27 +111,28 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
 
     public CardIdentity? CardInHand => Volatile.Read(ref cardInHand);
 
-    public IDescrambler? Open(HeadHold hold)
+    public IDescrambler? Open(HeadHold hold) => Ask(hold, TunedStream.Unnamed).Descrambler;
+
+    public CardAnswer Ask(HeadHold hold, TunedStream stream)
     {
         try
         {
-            return new TransportStreamDescrambler(
-                new NoticedCard(TheCard(), times.Answered),
-                logger,
-                hold: hold,
-                time: clock,
-                cardKind: "local"
+            return new CardAnswer(
+                new TransportStreamDescrambler(
+                    new NoticedCard(TheCard(), times.Answered),
+                    logger,
+                    hold: hold,
+                    time: clock,
+                    cardKind: "local",
+                    stream: stream
+                )
             );
         }
         catch (DescramblingException error)
         {
             Missed(error);
-            logger?.LogDebug(
-                "The card was asked for and did not answer, so it is asked again: {Why}",
-                error.Message
-            );
 
-            return null;
+            return new CardAnswer(null, error);
         }
     }
 
@@ -238,14 +239,19 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
             {
                 Volatile.Write(ref cardInHand, identity);
                 times.Answered();
-            }
+            },
+            logger
         );
         Volatile.Write(ref readerInUse, card.Reader);
 
         return card;
     }
 
-    private static ConditionalAccessCard OpenCard(Func<ISmartCardService> openService, Action<CardIdentity>? settled)
+    private static ConditionalAccessCard OpenCard(
+        Func<ISmartCardService> openService,
+        Action<CardIdentity>? settled,
+        ILogger? logger
+    )
     {
         ISmartCardService service;
 
@@ -255,9 +261,9 @@ public sealed class Descramblers : IDescramblerFactory, ICardReaderReport
         }
         catch (SmartCardException refused)
         {
-            throw new DescramblingException(refused.Message);
+            throw new DescramblingException(refused.Message, cause: refused);
         }
 
-        return ConditionalAccessCard.Open(service, settled);
+        return ConditionalAccessCard.Open(service, settled, logger);
     }
 }

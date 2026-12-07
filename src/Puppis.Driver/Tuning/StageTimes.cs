@@ -14,7 +14,14 @@ public sealed class StageTimes(TimeProvider time)
     private long sleepsAtLast;
     private TimeSpan sleptAtLast;
 
+    private const string CarriedAs = "Puppis.StageTimes";
+
     public TimeSpan Total => time.GetElapsedTime(started, last);
+
+    public static void Carry(Exception failed, object stages) => failed.Data[CarriedAs] = stages.ToString();
+
+    public static string? CarriedBy(Exception failed) =>
+        failed.Data[CarriedAs] as string ?? (failed.InnerException is { } cause ? CarriedBy(cause) : null);
 
     public void Count(Func<long> requestsSent, DevicePacing sleepsOn)
     {

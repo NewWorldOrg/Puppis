@@ -66,7 +66,10 @@ if (!built.TryGetHost(out IHost? host))
 
 using (host)
 {
-    using ProcessBoundary boundary = ProcessBoundary.Watch(host.Services.GetRequiredService<ILoggerFactory>());
+    ILoggerFactory loggers = host.Services.GetRequiredService<ILoggerFactory>();
+    using ProcessBoundary boundary = ProcessBoundary.Watch(loggers);
+
+    DriverStartup.Announce(configuration, loggers.CreateLogger(typeof(DriverStartup)));
 
     try
     {

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Puppis.Driver.Configuration;
 
 public static class DriverStartup
@@ -119,6 +121,27 @@ public static class DriverStartup
         );
         output.WriteLine(
             "Nothing recorded here is a television programme. Set tuner.backend to dvb for real tuners."
+        );
+    }
+
+    public static void Announce(DriverConfiguration configuration, ILogger logger)
+    {
+        DriverShutdownBudget budget = DriverShutdownBudget.From(configuration);
+
+        logger.LogInformation(
+            "The tuners are driven by the {Backend} backend, and a stop the driver is asked for may take {BudgetSeconds} s: {Budget}",
+            configuration.Tuner?.Backend ?? TunerBackend.Unspecified,
+            budget.TotalSeconds,
+            budget.Describe()
+        );
+
+        if (configuration.Tuner?.Backend is not TunerBackend.Fake)
+        {
+            return;
+        }
+
+        logger.LogWarning(
+            "tuner.backend is fake: this driver produces a synthetic transport stream, not broadcast, and nothing recorded here is a television programme. Set tuner.backend to dvb for real tuners."
         );
     }
 

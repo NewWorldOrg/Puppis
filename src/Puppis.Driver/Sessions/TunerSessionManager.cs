@@ -1012,14 +1012,15 @@ public sealed class TunerSessionManager(
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
+            CloseAfterTheRetune(held, settings);
             logger.LogWarning(
                 failed,
-                "The device {DeviceId} could not be tuned to {Channel} while it was open, so it is closed and opened afresh for session {SessionId}.",
+                "The device {DeviceId} could not be tuned to {Channel} while it was open, so it was closed and is opened afresh for session {SessionId}; the attempt took {Stages}.",
                 settings.Id,
                 TuningKey.Of(request),
-                request.SessionId.Value
+                request.SessionId.Value,
+                StageTimes.CarriedBy(failed) ?? "a time that was not measured"
             );
-            CloseAfterTheRetune(held, settings);
 
             return deviceFactory.Create(settings, request.Tuning, request.Tune, hold, request.Purpose, stopping);
         }
@@ -2266,6 +2267,7 @@ public sealed class TunerSessionManager(
         RecheckPlan? plan = TryAgainOnceFaulted(ticket.DeviceId, fault);
 
         logger.LogWarning(
+            deviceFailure,
             "The device {DeviceId} failed while how well it receives was being measured, so it is not handed out until it opens again; {NextTry}",
             ticket.DeviceId,
             plan is null ? NotTriedAgain() : $"it is tried again at {plan.NextTryAt:O}."

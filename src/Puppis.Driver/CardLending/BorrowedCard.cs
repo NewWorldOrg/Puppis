@@ -172,21 +172,24 @@ public sealed class BorrowedCard : IConditionalAccess
         {
             throw new DescramblingException(
                 $"The lender at {loan.Lender} could not be reached: {error.Message}",
-                DescramblingFailure.LenderUnreachable
+                DescramblingFailure.LenderUnreachable,
+                error
             );
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException error)
         {
             throw new DescramblingException(
                 $"The lender at {loan.Lender} did not answer within {loan.Waits.TotalSeconds:F0} seconds.",
-                DescramblingFailure.LenderUnreachable
+                DescramblingFailure.LenderUnreachable,
+                error
             );
         }
         catch (IOException error)
         {
             throw new DescramblingException(
                 $"The connection to the lender at {loan.Lender} broke: {error.Message}",
-                DescramblingFailure.LenderUnreachable
+                DescramblingFailure.LenderUnreachable,
+                error
             );
         }
     }
@@ -264,6 +267,12 @@ public sealed class BorrowedCards : IDescramblerFactory, ICardReaderReport
     {
         ArgumentNullException.ThrowIfNull(loan);
 
+        logger?.LogInformation(
+            "This driver borrows a card from the lender at {Lender}, asking for it as {HostName}; the card is asked for as each tuner opens.",
+            loan.Lender,
+            loan.HostName
+        );
+
         return new BorrowedCards(() => BorrowedCard.Open(loan, logger), logger, loan.HostName, clock);
     }
 
@@ -285,7 +294,9 @@ public sealed class BorrowedCards : IDescramblerFactory, ICardReaderReport
 
     public CardIdentity? CardInHand => null;
 
-    public IDescrambler? Open(HeadHold hold)
+    public IDescrambler? Open(HeadHold hold) => Ask(hold, TunedStream.Unnamed).Descrambler;
+
+    public CardAnswer Ask(HeadHold hold, TunedStream stream)
     {
         IConditionalAccess card;
 
@@ -298,19 +309,21 @@ public sealed class BorrowedCards : IDescramblerFactory, ICardReaderReport
         {
             Volatile.Write(ref lastFailure, (int)error.Failure);
             times.Failed();
-            logger?.LogWarning("The lender's card could not be borrowed, so it is asked for again: {Why}", error.Message);
 
-            return null;
+            return new CardAnswer(null, error);
         }
 
         try
         {
-            return new TransportStreamDescrambler(
-                new NoticedCard(card, times.Answered),
-                logger,
-                hold: hold,
-                time: clock,
-                cardKind: "borrowed"
+            return new CardAnswer(
+                new TransportStreamDescrambler(
+                    new NoticedCard(card, times.Answered),
+                    logger,
+                    hold: hold,
+                    time: clock,
+                    cardKind: "borrowed",
+                    stream: stream
+                )
             );
         }
         catch

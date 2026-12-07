@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Logs;
 
 namespace Puppis.Driver.Reception;
 
@@ -42,7 +43,18 @@ public sealed class ReceptionStore : IHostedService, IDisposable
         this.logger = logger;
         this.saveDelay = saveDelay ?? DefaultSaveDelay;
         path = directory is { Length: > 0 } ? Path.Combine(directory, FileName) : null;
-        timer = clock.CreateTimer(_ => Flush(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        timer = clock.CreateTimer(
+            TimerBoundary.Around(
+                Flush,
+                failed => logger.LogError(
+                    failed,
+                    "Saving how well each tuner receives each channel failed in a way nothing foresaw; what was to be saved stays in memory and the next change to it tries again."
+                )
+            ),
+            null,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan
+        );
         book.Changed += SaveSoon;
     }
 
@@ -77,9 +89,9 @@ public sealed class ReceptionStore : IHostedService, IDisposable
         catch (Exception unreadable) when (unreadable is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or ArgumentException)
         {
             logger.LogWarning(
-                "What is saved at {Path} could not be read, so the driver starts without knowing how well each tuner receives each channel: {Why}",
-                from,
-                unreadable.Message
+                unreadable,
+                "What is saved at {Path} could not be read, so the driver starts without knowing how well each tuner receives each channel.",
+                from
             );
         }
 
@@ -137,7 +149,6 @@ public sealed class ReceptionStore : IHostedService, IDisposable
         try
         {
             write(to, json);
-            unwritable = false;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -148,11 +159,21 @@ public sealed class ReceptionStore : IHostedService, IDisposable
 
             unwritable = true;
             logger.LogWarning(
-                "How well each tuner receives each channel could not be saved at {Path}, so it is kept in memory and forgotten when the driver stops: {Why}",
-                to,
-                error.Message
+                error,
+                "How well each tuner receives each channel could not be saved at {Path}, so it is kept in memory and forgotten when the driver stops; saving is tried again at every change, and this is not written again until it has been saved.",
+                to
             );
+
+            return;
         }
+
+        if (!unwritable)
+        {
+            return;
+        }
+
+        unwritable = false;
+        logger.LogInformation("How well each tuner receives each channel is saved at {Path} again.", to);
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
@@ -19,11 +19,20 @@ public sealed class SessionReplacementTests : IDisposable
 
     private readonly RetuningFactory factory = new();
 
+    private readonly CapturingLogger<TunerSessionManager> log = new();
+
+    private readonly List<TunerSessionManager> managers = [];
+
     private readonly TunerSessionManager manager;
 
     public SessionReplacementTests()
     {
-        manager = new TunerSessionManager(
+        manager = ManagerWriting(log);
+    }
+
+    private TunerSessionManager ManagerWriting(ILogger<TunerSessionManager> logger)
+    {
+        var made = new TunerSessionManager(
             new DriverConfiguration(
                 "/run/carina/driver.sock",
                 [new OutputRootSettings("primary", root)],
@@ -33,14 +42,17 @@ public sealed class SessionReplacementTests : IDisposable
             ),
             factory,
             TimeProvider.System,
-            NullLogger<TunerSessionManager>.Instance,
+            logger,
             handOverLimit: Deadlock
         );
+        managers.Add(made);
+
+        return made;
     }
 
     public void Dispose()
     {
-        foreach (TunerSession session in manager.Sessions)
+        foreach (TunerSession session in managers.SelectMany(made => made.Sessions))
         {
             session.Stop();
             session.Completion.Wait(Deadlock);
@@ -135,6 +147,53 @@ public sealed class SessionReplacementTests : IDisposable
         Assert.Equal(2, factory.Opens);
         Assert.True(factory.Opened[0].Disposed);
         Assert.False(factory.Opened[1].Disposed);
+    }
+
+    [Fact]
+    public async Task ATunerThatFailsToBeTunedAgainLeavesOneWarningWithItsExceptionAndHowLongTheAttemptTook()
+    {
+        await Started(Live("old", 55));
+        var failure = new IOException("the device stopped answering");
+        StageTimes.Carry(failure, "stream stopped 1.0 ms/2 requests");
+        factory.RetuneFails = failure;
+
+        await Started(Live("new", 57, replaces: "old"));
+
+        CapturedLine warning = Assert.Single(log.Saying("could not be tuned to {Channel} while it was open"));
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Same(failure, warning.Exception);
+        Assert.Equal("first", warning.Values["DeviceId"]);
+        Assert.Equal("new", warning.Values["SessionId"]);
+        Assert.Equal("stream stopped 1.0 ms/2 requests", warning.Values["Stages"]);
+    }
+
+    [Fact]
+    public async Task ATunerThatFailsToBeTunedAgainWithoutItsTimesBeingTakenSaysTheyWereNotMeasured()
+    {
+        await Started(Live("old", 55));
+        factory.RetuneFails = new IOException("the device stopped answering");
+
+        await Started(Live("new", 57, replaces: "old"));
+
+        Assert.Equal(
+            "a time that was not measured",
+            Assert.Single(log.Saying("could not be tuned to {Channel} while it was open")).Values["Stages"]
+        );
+    }
+
+    [Fact]
+    public async Task ATunerThatFailsToBeTunedAgainIsClosedEvenWhenTheWarningCannotBeWritten()
+    {
+        var refusing = new RefusingToWrite<TunerSessionManager>("while it was open");
+        TunerSessionManager writing = ManagerWriting(refusing);
+        SessionStart old = await writing.BeginAsync(Live("old", 55)).WaitAsync(Deadlock);
+        Assert.True(old.TryGetSession(out _), $"{old.Refusal}: {old.Detail}");
+        factory.RetuneFails = new IOException("the device stopped answering");
+
+        SessionStart replacement = await writing.BeginAsync(Live("new", 57, replaces: "old")).WaitAsync(Deadlock);
+
+        Assert.False(replacement.TryGetSession(out _));
+        Assert.True(factory.Opened[0].Disposed);
     }
 
     [Fact]

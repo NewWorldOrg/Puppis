@@ -153,7 +153,8 @@ public static class DriverHost
                     lending,
                     Descramblers.CardsToLend(logger),
                     provider.GetRequiredService<TimeProvider>(),
-                    logger
+                    logger,
+                    provider.GetRequiredService<DriverLogBook>()
                 );
             });
             builder.Services.AddHostedService(provider => provider.GetRequiredService<CardLendingServer>());

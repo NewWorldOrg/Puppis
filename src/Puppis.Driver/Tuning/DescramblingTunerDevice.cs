@@ -20,6 +20,10 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
     private readonly string deviceId;
 
+    private volatile string channel;
+
+    private string? silence;
+
     private HeadHold hold;
 
     private readonly Lock gate = new();
@@ -47,7 +51,9 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         TimeProvider? time = null,
         ILogger? logger = null,
         HeadHold? hold = null,
-        string? deviceId = null
+        string? deviceId = null,
+        string? channel = null,
+        Exception? unanswered = null
     )
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -65,7 +71,9 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         this.cards = cards;
         this.time = time ?? TimeProvider.System;
         this.logger = logger;
-        this.deviceId = deviceId ?? "a tuner that was given no name";
+        this.deviceId = deviceId ?? TunedStream.Unnamed.DeviceId;
+        this.channel = channel ?? TunedStream.Unnamed.Channel;
+        silence = unanswered is null ? null : ReasonOf(unanswered);
         this.hold = hold ?? HeadHold.EveryProgramme;
         asksAgainAt = this.time.GetUtcNow() + BetweenAsksForTheCard;
     }
@@ -180,9 +188,11 @@ public sealed class DescramblingTunerDevice : ITunerDevice
                 if (answered is not null)
                 {
                     descrambler = answered;
+                    Volatile.Write(ref silence, null);
                     logger?.LogInformation(
-                        "A card answered the reader again while {DeviceId} was read, so what this tuner carries is unscrambled from here on.",
-                        deviceId
+                        "A card answered the reader again while {DeviceId} was read on {Channel}, so what this tuner carries is unscrambled from here on.",
+                        deviceId,
+                        channel
                     );
 
                     return answered;
@@ -211,7 +221,9 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
         firstReadableReported = true;
         logger?.LogInformation(
-            "The first readable bytes, {Bytes} of them, came {Seconds:0.000} s after the card was in hand, after {Reads} reads that gave nothing readable.",
+            "devices['{DeviceId}'] on {Channel}: The first readable bytes, {Bytes} of them, came {Seconds:0.000} s after the card was in hand, after {Reads} reads that gave nothing readable.",
+            deviceId,
+            channel,
             bytes,
             Stopwatch.GetElapsedTime(opened).TotalSeconds,
             scrambledReads
@@ -222,14 +234,74 @@ public sealed class DescramblingTunerDevice : ITunerDevice
     {
         try
         {
-            return cards!.Open(hold.FromTheMiddle());
+            CardAnswer answer = cards!.Ask(hold.FromTheMiddle(), new TunedStream(deviceId, channel));
+
+            if (answer.Descrambler is null && answer.Unanswered is { } unanswered)
+            {
+                SayTheCardIsStillSilent(unanswered);
+            }
+
+            return answer.Descrambler;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            logger?.LogWarning(error, "Asking for the card failed, so it is asked for again later.");
+            SayAskingFailed(error);
 
             return null;
         }
+    }
+
+    private static string ReasonOf(Exception why) => $"{why.GetType().FullName}: {why.Message}";
+
+    private bool IsTheReasonAlreadySaid(Exception why)
+    {
+        string reason = ReasonOf(why);
+
+        return string.Equals(Interlocked.Exchange(ref silence, reason), reason, StringComparison.Ordinal);
+    }
+
+    private void SayTheCardIsStillSilent(DescramblingException unanswered)
+    {
+        if (IsTheReasonAlreadySaid(unanswered))
+        {
+            logger?.LogDebug(
+                "The card was asked for again while {DeviceId} was read on {Channel} and did not answer, for the reason already written.",
+                deviceId,
+                channel
+            );
+
+            return;
+        }
+
+        logger?.LogWarning(
+            unanswered,
+            "The card was asked for again while {DeviceId} was read on {Channel} and did not answer, for a reason not written before; what this tuner carries stays scrambled, and the card is asked for every {Seconds:0} s without another line until the reason changes or a card answers.",
+            deviceId,
+            channel,
+            BetweenAsksForTheCard.TotalSeconds
+        );
+    }
+
+    private void SayAskingFailed(Exception error)
+    {
+        if (IsTheReasonAlreadySaid(error))
+        {
+            logger?.LogDebug(
+                "Asking for the card for {DeviceId} on {Channel} failed again in the way already written.",
+                deviceId,
+                channel
+            );
+
+            return;
+        }
+
+        logger?.LogWarning(
+            error,
+            "Asking for the card for {DeviceId} on {Channel} failed in a way nothing foresaw; it is asked for again every {Seconds:0} s without another line until the failure changes or a card answers.",
+            deviceId,
+            channel,
+            BetweenAsksForTheCard.TotalSeconds
+        );
     }
 
     private byte[] CarryOnWithoutTheCard(
@@ -250,11 +322,13 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         }
 
         LetGoOf(card);
+        Volatile.Write(ref silence, ReasonOf(stopped));
 
         logger?.LogError(
             stopped,
-            "The card stopped answering while {DeviceId} was read, so this tuner is read as it comes until a card answers again and what it carries stays scrambled until then; the scrambled-packet count says how much.",
-            deviceId
+            "The card stopped answering while {DeviceId} was read on {Channel}, so this tuner is read as it comes until a card answers again and what it carries stays scrambled until then; the scrambled-packet count says how much.",
+            deviceId,
+            channel
         );
 
         return swallowed.Length is 0 ? asRead : [.. swallowed, .. asRead];
@@ -276,7 +350,9 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         card.Dispose();
     }
 
-    public void Retuned(HeadHold next)
+    public void Retuned(HeadHold next) => Retuned(next, channel);
+
+    public void Retuned(HeadHold next, string nextChannel)
     {
         IDescrambler? spent = null;
         Task<IDescrambler?>? unanswered;
@@ -287,7 +363,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
             if (descrambler is { } card)
             {
-                IDescrambler? afresh = card.Afresh(next);
+                IDescrambler? afresh = card.Afresh(next, new TunedStream(deviceId, nextChannel));
                 spent = afresh is null ? card : null;
                 descrambler = afresh;
             }
@@ -295,6 +371,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
             unanswered = asking;
             asking = null;
             hold = next;
+            channel = nextChannel;
             asksAgainAt = time.GetUtcNow();
             stillToHand = [];
             CarriesEveryProgramme = true;

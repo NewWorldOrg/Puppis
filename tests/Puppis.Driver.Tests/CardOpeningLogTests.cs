@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
@@ -21,8 +23,13 @@ public sealed partial class CardOpeningLogTests
 
     private static (ITunerDevice Device, CapturingLogger<TunerDeviceFactory> Log) Open(IDescramblerFactory cards, TimeProvider? clock = null)
     {
-        var calls = new ScriptedDvbSystemCalls();
         var log = new CapturingLogger<TunerDeviceFactory>();
+
+        return (Open(cards, log, new ScriptedDvbSystemCalls(), clock), log);
+    }
+
+    private static ITunerDevice Open(IDescramblerFactory cards, ILogger log, ScriptedDvbSystemCalls calls, TimeProvider? clock = null)
+    {
         calls.ReportStatus(Locked);
         TunerDeviceFactory factory = TunerDeviceFactory.Using(
             new DriverConfiguration(null, null, 0, new TunerSettings(TunerBackend.Dvb), null),
@@ -32,7 +39,7 @@ public sealed partial class CardOpeningLogTests
             log
         );
 
-        return (factory.Create(Tuner, new TuningRequest(TunerKind.Terrestrial, 27), null, HeadHold.WhatIsHeld, SessionPurpose.Live), log);
+        return factory.Create(Tuner, new TuningRequest(TunerKind.Terrestrial, 27), null, HeadHold.WhatIsHeld, SessionPurpose.Live);
     }
 
     private static string CardLine(CapturingLogger<TunerDeviceFactory> log) =>
@@ -86,6 +93,75 @@ public sealed partial class CardOpeningLogTests
     }
 
     [Fact]
+    public void AnOpeningNoCardAnsweredLeavesOneWarningThatCarriesTheReasonTheTunerAndTheChannel()
+    {
+        var reason = new DescramblingException("no reader is plugged in");
+
+        (ITunerDevice device, CapturingLogger<TunerDeviceFactory> log) = Open(new CardsThatSayWhy(reason));
+
+        using (device)
+        {
+            CapturedLine warning = Assert.Single(log.Entries, entry => entry.Level is LogLevel.Warning);
+
+            Assert.StartsWith(
+                "devices['{DeviceId}'] on {Channel}: No card answered the reader as this tuner opened,",
+                warning.Template,
+                StringComparison.Ordinal
+            );
+            Assert.Same(reason, warning.Exception);
+            Assert.Equal("tuner-a", warning.Values["DeviceId"]);
+            Assert.Equal("physical channel 27", warning.Values["Channel"]);
+        }
+    }
+
+    [Fact]
+    public void AnOpeningACardAnsweredLeavesNoWarningAndNamesTheTunerAndTheChannelOnTheLineThatTimesIt()
+    {
+        (ITunerDevice device, CapturingLogger<TunerDeviceFactory> log) = Open(new Cards(answers: true));
+
+        using (device)
+        {
+            CapturedLine inHand = Assert.Single(log.Saying("The tuner was open after"));
+
+            Assert.Equal(LogLevel.Information, inHand.Level);
+            Assert.Equal("tuner-a", inHand.Values["DeviceId"]);
+            Assert.Equal("physical channel 27", inHand.Values["Channel"]);
+            Assert.DoesNotContain(log.Entries, entry => entry.Level >= LogLevel.Warning);
+        }
+    }
+
+    [Fact]
+    public void TheCardIsAskedForByTheTunerAndTheChannelThatIsBeingOpened()
+    {
+        var cards = new CardsThatSayWhy(new DescramblingException("no reader is plugged in"));
+
+        (ITunerDevice device, _) = Open(cards);
+
+        using (device)
+        {
+            Assert.Equal(new TunedStream("tuner-a", "physical channel 27"), Assert.Single(cards.AskedFor));
+        }
+    }
+
+    [Theory]
+    [InlineData("The tuner was open after")]
+    [InlineData("asking for the card ended")]
+    [InlineData("No card answered the reader as this tuner opened")]
+    public void AnOpeningWhoseLineCannotBeWrittenClosesTheTunerItHadOpened(string line)
+    {
+        var calls = new ScriptedDvbSystemCalls();
+        var refusing = new RefusingToWrite<TunerDeviceFactory>(line);
+
+        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(
+            () => Open(new CardsThatSayWhy(new DescramblingException("no reader is plugged in")), refusing, calls)
+        );
+
+        Assert.Same(refusing.Thrown, thrown);
+        Assert.NotEmpty(calls.Opened);
+        Assert.Equal(calls.Opened.Count, calls.Closed.Count);
+    }
+
+    [Fact]
     public void ADriverThatUnscramblesNothingWritesNoLineAboutACard()
     {
         (ITunerDevice device, CapturingLogger<TunerDeviceFactory> log) = Open(NoDescrambling.Instance);
@@ -96,7 +172,7 @@ public sealed partial class CardOpeningLogTests
         }
     }
 
-    [GeneratedRegex(@"^Information The tuner was open after \d+\.\d{3} s and the card was in hand after \d+\.\d{3} s\.$")]
+    [GeneratedRegex(@"^Information devices\['tuner-a'\] on physical channel 27: The tuner was open after \d+\.\d{3} s and the card was in hand after \d+\.\d{3} s\.$")]
     private static partial Regex InHand();
 
     private sealed class Cards(bool answers, ClockTheCardReadsLater? clock = null) : IDescramblerFactory
@@ -110,6 +186,24 @@ public sealed partial class CardOpeningLogTests
             clock?.TheCardAnsweredOnThisThread();
 
             return answers ? new ScriptedDescrambler(stream => stream.ToArray()) : null;
+        }
+    }
+
+    private sealed class CardsThatSayWhy(DescramblingException reason) : IDescramblerFactory
+    {
+        public List<TunedStream> AskedFor { get; } = [];
+
+        public bool Unscrambles => true;
+
+        public CardIdentity? CardInHand => null;
+
+        public IDescrambler? Open(HeadHold hold) => null;
+
+        public CardAnswer Ask(HeadHold hold, TunedStream stream)
+        {
+            AskedFor.Add(stream);
+
+            return new CardAnswer(null, reason);
         }
     }
 

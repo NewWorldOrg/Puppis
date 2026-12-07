@@ -63,6 +63,12 @@ public sealed class CardLender : IDisposable
 
     private bool disposed;
 
+    private bool turningAway;
+
+    private string? cardSilence;
+
+    private int turnedAwayForTheCard;
+
     public CardLender(
         LendingKey key,
         Func<IConditionalAccess> openCard,
@@ -232,6 +238,10 @@ public sealed class CardLender : IDisposable
         string? peer
     )
     {
+        bool stopping;
+        bool full;
+        bool firstTurnedAway;
+
         lock (gate)
         {
             if (leases.Remove(connection, out Loan? previous))
@@ -239,12 +249,22 @@ public sealed class CardLender : IDisposable
                 previous.Card.Dispose();
             }
 
-            if (disposed || leases.Count + opening >= limits.Leases)
-            {
-                return LendingReply.Refused(LendingReply.Busy, "busy");
-            }
+            stopping = disposed;
+            full = leases.Count + opening >= limits.Leases;
+            firstTurnedAway = !stopping && full && !turningAway;
+            turningAway |= firstTurnedAway;
 
-            opening++;
+            if (!stopping && !full)
+            {
+                opening++;
+            }
+        }
+
+        if (stopping || full)
+        {
+            SayEveryLeaseIsOut(peer, firstTurnedAway, stopping);
+
+            return LendingReply.Refused(LendingReply.Busy, "busy");
         }
 
         IConditionalAccess? opened = null;
@@ -255,7 +275,7 @@ public sealed class CardLender : IDisposable
         }
         catch (DescramblingException error)
         {
-            logger?.LogWarning("The card could not be lent to {Peer}: {Why}", peer, error.Message);
+            SayTheCardCouldNotBeLent(peer, error);
 
             return LendingReply.Refused(LendingReply.NoCard, "card");
         }
@@ -276,6 +296,8 @@ public sealed class CardLender : IDisposable
         Loan lease = new(card, session, peer, time.GetUtcNow());
         bool kept;
 
+        int turnedAway;
+
         lock (gate)
         {
             opening--;
@@ -284,6 +306,10 @@ public sealed class CardLender : IDisposable
             {
                 leases[connection] = lease;
             }
+
+            turnedAway = turnedAwayForTheCard;
+            turnedAwayForTheCard = 0;
+            cardSilence = null;
         }
 
         if (!kept)
@@ -293,6 +319,14 @@ public sealed class CardLender : IDisposable
             return LendingReply.Refused(LendingReply.NoCard, "stopping");
         }
 
+        if (turnedAway > 0)
+        {
+            logger?.LogInformation(
+                "The card answered again and is lent from here on, after {TurnedAway} requests for it were turned away.",
+                turnedAway
+            );
+        }
+
         logger?.LogInformation("The card was lent to a borrower at {Peer}.", peer);
 
         byte[] reply = new byte[LendingProtocol.LeaseReplyLength];
@@ -300,6 +334,53 @@ public sealed class CardLender : IDisposable
         key.Derive(LendingProtocol.LenderPurpose, host, lenderNonce, borrowerNonce).CopyTo(reply, sizeof(ushort));
 
         return new LendingReply(LendingReply.Ok, reply);
+    }
+
+    private void SayEveryLeaseIsOut(string? peer, bool first, bool stopping)
+    {
+        if (stopping)
+        {
+            return;
+        }
+
+        if (!first)
+        {
+            logger?.LogDebug("A borrower at {Peer} was turned away again while every lease is out.", peer);
+
+            return;
+        }
+
+        logger?.LogWarning(
+            "A borrower at {Peer} was turned away because all {Leases} leases are out; borrowers turned away after it are not written until a lease has been given back.",
+            peer,
+            limits.Leases
+        );
+    }
+
+    private void SayTheCardCouldNotBeLent(string? peer, DescramblingException error)
+    {
+        string reason = $"{error.Failure}: {error.Message}";
+        bool said;
+
+        lock (gate)
+        {
+            said = string.Equals(cardSilence, reason, StringComparison.Ordinal);
+            cardSilence = reason;
+            turnedAwayForTheCard++;
+        }
+
+        if (said)
+        {
+            logger?.LogDebug("The card could not be lent to {Peer}, for the reason already written.", peer);
+
+            return;
+        }
+
+        logger?.LogWarning(
+            error,
+            "The card could not be lent to {Peer}; borrowers turned away for the same reason are not written until the reason changes or the card is lent again.",
+            peer
+        );
     }
 
     public LendingReply Answer(string connection, ReadOnlySpan<byte> ecmBody)
@@ -321,8 +402,10 @@ public sealed class CardLender : IDisposable
             return LendingReply.Refused(LendingReply.Malformed, "malformed");
         }
 
-        if (!lease.Admit(time.GetUtcNow()))
+        if (!lease.Admit(time.GetUtcNow(), out bool firstRefusal))
         {
+            SayTheBorrowerAsksTooOften(lease, firstRefusal);
+
             return LendingReply.Refused(LendingReply.Busy, "rate");
         }
 
@@ -336,9 +419,9 @@ public sealed class CardLender : IDisposable
         {
             End(connection, lease);
             logger?.LogWarning(
-                "The card stopped answering while lent to {Peer}, so the lease ended: {Why}",
-                lease.Peer,
-                error.Message
+                error,
+                "The card stopped answering while lent to {Peer}, so the lease ended.",
+                lease.Peer
             );
 
             return LendingReply.Refused(LendingReply.NoCard, "card");
@@ -347,6 +430,20 @@ public sealed class CardLender : IDisposable
         lease.Count(answer.Granted);
 
         return new LendingReply(LendingReply.Ok, lease.Session.Seal(answer));
+    }
+
+    private void SayTheBorrowerAsksTooOften(Loan lease, bool first)
+    {
+        if (!first)
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            "The borrower at {Peer} asked for more than {Most} ECMs in a second, so the ones over that are refused; this is written once for the lease.",
+            lease.Peer,
+            MostEcmsPerSecond
+        );
     }
 
     public void Release(string connection)
@@ -375,6 +472,7 @@ public sealed class CardLender : IDisposable
             }
 
             leases.Remove(connection);
+            turningAway = false;
         }
 
         lease.Card.Dispose();
@@ -432,6 +530,8 @@ public sealed class CardLender : IDisposable
 
         private int refused;
 
+        private bool refusedForAskingTooOften;
+
         public IConditionalAccess Card { get; } = card;
 
         public LendingSession Session { get; } = session;
@@ -444,10 +544,12 @@ public sealed class CardLender : IDisposable
 
         public int Refused => Volatile.Read(ref refused);
 
-        public bool Admit(DateTimeOffset now)
+        public bool Admit(DateTimeOffset now, out bool firstRefusal)
         {
             lock (gate)
             {
+                firstRefusal = false;
+
                 if (now - windowStart >= Second)
                 {
                     windowStart = now;
@@ -456,6 +558,9 @@ public sealed class CardLender : IDisposable
 
                 if (inWindow >= MostEcmsPerSecond)
                 {
+                    firstRefusal = !refusedForAskingTooOften;
+                    refusedForAskingTooOften = true;
+
                     return false;
                 }
 

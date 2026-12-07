@@ -118,7 +118,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (OperationCanceledException)
         {
-            logger?.LogInformation("{Opening}: stopped after {Stages}, as nobody waits for it any more.", what, marked);
+            logger?.LogDebug("{Opening}: stopped after {Stages}, as nobody waits for it any more.", what, marked);
             LetGo(bridge, keep, faulted: false, logger);
 
             throw;
@@ -177,14 +177,14 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (OperationCanceledException)
         {
-            logger?.LogInformation("{Opening}: stopped tuning again after {Stages}, as nobody waits for it any more.", what, marked);
+            logger?.LogDebug("{Opening}: stopped tuning again after {Stages}, as nobody waits for it any more.", what, marked);
 
             throw;
         }
-        catch
+        catch (Exception failed)
         {
-            logger?.LogInformation("{Opening}: gave up tuning again after {Stages}.", what, marked);
             Volatile.Write(ref faulted, true);
+            StageTimes.Carry(failed, marked);
 
             throw;
         }
@@ -205,7 +205,12 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
-            logger?.LogWarning("{Path}: the tuner could not be put to rest, so it is closed: {Why}", bridge.Path, failed.GetType().Name);
+            logger?.LogWarning(
+                failed,
+                "devices['{DeviceId}'] at {Path}: the tuner could not be put to rest, so it is closed.",
+                bridge.DeviceId,
+                bridge.Path
+            );
         }
 
         try
@@ -214,7 +219,12 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
-            logger?.LogWarning("{Path}: closing the tuner failed: {Why}", bridge.Path, failed.GetType().Name);
+            logger?.LogWarning(
+                failed,
+                "devices['{DeviceId}'] at {Path}: closing the tuner failed, and nothing more is done to it.",
+                bridge.DeviceId,
+                bridge.Path
+            );
         }
     }
 
@@ -388,7 +398,8 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         logger.LogInformation("{Opening}: opened and streaming in {Stages}.", what, stages);
         summary = quality =>
             logger.LogInformation(
-                "{Path}: started, tuned to {Channel} and streaming after {Milliseconds:0} ms; locked {Locked}, C/N {Ratio}.",
+                "devices['{DeviceId}'] at {Path}: started, tuned to {Channel} and streaming after {Milliseconds:0} ms; locked {Locked}, C/N {Ratio}.",
+                bridge.DeviceId,
                 bridge.Path,
                 channel,
                 took.TotalMilliseconds,

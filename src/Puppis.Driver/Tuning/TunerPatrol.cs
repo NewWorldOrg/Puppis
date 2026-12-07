@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Logs;
 
 namespace Puppis.Driver.Tuning;
 
@@ -31,9 +32,20 @@ public sealed class TunerPatrol(
                 continue;
             }
 
-            LookAt(device);
+            LookAtOne(device);
         }
     }
+
+    private void LookAtOne(DeviceSettings device) =>
+        TimerBoundary.Run(
+            () => LookAt(device),
+            failed => (logger ?? NullLogger<TunerPatrol>.Instance).LogError(
+                failed,
+                "Looking for the tuner {DeviceId} failed part way, so what follows from whether it is plugged in may not have been done; the other tuners are still looked for, and it is looked for again in {Interval}",
+                device.Id,
+                Interval
+            )
+        );
 
     public bool? LookAt(DeviceSettings device)
     {
@@ -63,7 +75,19 @@ public sealed class TunerPatrol(
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        timer = clock.CreateTimer(_ => WalkQuietly(), null, TimeSpan.Zero, Interval);
+        timer = clock.CreateTimer(
+            TimerBoundary.Around(
+                Walk,
+                failed => (logger ?? NullLogger<TunerPatrol>.Instance).LogError(
+                    failed,
+                    "Looking for the idle tuners failed, and the next look is in {Interval}",
+                    Interval
+                )
+            ),
+            null,
+            TimeSpan.Zero,
+            Interval
+        );
 
         return Task.CompletedTask;
     }
@@ -76,20 +100,4 @@ public sealed class TunerPatrol(
     }
 
     public void Dispose() => timer?.Dispose();
-
-    private void WalkQuietly()
-    {
-        try
-        {
-            Walk();
-        }
-        catch (Exception error)
-        {
-            (logger ?? NullLogger<TunerPatrol>.Instance).LogError(
-                error,
-                "Looking for the idle tuners failed, and the next look is in {Interval}",
-                Interval
-            );
-        }
-    }
 }

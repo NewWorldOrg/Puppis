@@ -25,8 +25,9 @@ public sealed class Dt295Bridge
     private IUsbBulkReader? reader;
     private Dt295Stream? stream;
 
-    private Dt295Bridge(TurnTakingConnection usb, DevicePacing pacing, ILogger? logger)
+    private Dt295Bridge(TurnTakingConnection usb, DevicePacing pacing, ILogger? logger, string? deviceId)
     {
+        DeviceId = deviceId ?? usb.Path;
         this.usb = usb;
         this.pacing = pacing;
         this.logger = logger;
@@ -38,6 +39,8 @@ public sealed class Dt295Bridge
     }
 
     public string Path => usb.Path;
+
+    public string DeviceId { get; }
 
     public Dt295Frontend Frontend { get; }
 
@@ -64,7 +67,8 @@ public sealed class Dt295Bridge
         DevicePacing pacing,
         ILogger? logger = null,
         string knownHandler = Dt295Startup.HandlerAtPowerOn,
-        StageTimes? stages = null
+        StageTimes? stages = null,
+        string? deviceId = null
     )
     {
         UsbModel model = host.ModelAt(path);
@@ -74,7 +78,7 @@ public sealed class Dt295Bridge
             throw DvbFailure.Refused($"{path}: the device there is {model}, not the {Dt295TunerDevice.Model} tuner this driver opened it as.");
         }
 
-        Dt295Bridge bridge = new(new TurnTakingConnection(host.Open(path, Dt295TunerDevice.Interface)), pacing, logger);
+        Dt295Bridge bridge = new(new TurnTakingConnection(host.Open(path, Dt295TunerDevice.Interface)), pacing, logger, deviceId);
         stages?.Mark("USB open");
 
         if (stages is not null)
@@ -123,8 +127,15 @@ public sealed class Dt295Bridge
                 && memory.Read(BridgeWindow.WriteWindow) is BridgeWindow.AtPowerOn
                 && Frontend.Chips.ReadRT(0x18) is Dt295Frontend.TunerIdentity;
         }
-        catch (Exception failed) when (failed is DvbDeviceException or InvalidOperationException)
+        catch (Exception failed) when (failed is DvbDeviceException or ObjectDisposedException)
         {
+            logger?.LogWarning(
+                failed,
+                "devices['{DeviceId}'] at {Path}: the tuner kept open could not be read to see whether it is as it was left, so it is closed and opened afresh.",
+                DeviceId,
+                usb.Path
+            );
+
             return false;
         }
     }
@@ -194,22 +205,30 @@ public sealed class Dt295Bridge
 
     public bool StopStream()
     {
+        List<StepFailure> failures = [];
+        StopTheStream(failures);
+
+        return NothingFailed("its stream was stopped", failures);
+    }
+
+    private void StopTheStream(List<StepFailure> failures)
+    {
         streaming = false;
 
         lock (gate)
         {
-            bool stopped = Quietly("stopping the copying", () => stream?.Dispose());
+            Quietly("stopping the copying", () => stream?.Dispose(), failures);
 
             if (capturing)
             {
-                stopped &= Quietly("stopping the capture", capture.Stop);
+                Quietly("stopping the capture", capture.Stop, failures);
             }
 
-            stopped &= Quietly("cancelling the bulk reads", () => reader?.Dispose());
+            Quietly("cancelling the bulk reads", () => reader?.Dispose(), failures);
 
             if (endpoint is not null)
             {
-                stopped &= Quietly("putting the endpoint back", () => capture.RestoreTheEndpoint(endpoint));
+                Quietly("putting the endpoint back", () => capture.RestoreTheEndpoint(endpoint), failures);
             }
 
             stream = null;
@@ -217,12 +236,13 @@ public sealed class Dt295Bridge
             endpoint = null;
             captureReady = false;
             capturing = false;
-
-            return stopped;
         }
     }
 
-    public bool Rest() =>
+    public bool Rest()
+    {
+        List<StepFailure> failures = [];
+
         Quietly(
             "putting the tuner to rest",
             () =>
@@ -236,8 +256,13 @@ public sealed class Dt295Bridge
                         Frontend.SleepTheSatelliteSide();
                         break;
                 }
-            }
-        ) & Quietly("switching the card off", Slot.Rest);
+            },
+            failures
+        );
+        Quietly("switching the card off", Slot.Rest, failures);
+
+        return NothingFailed("it was put to rest", failures);
+    }
 
     public void Close()
     {
@@ -251,16 +276,18 @@ public sealed class Dt295Bridge
             closed = true;
         }
 
-        StopStream();
+        List<StepFailure> failures = [];
+        StopTheStream(failures);
 
         if (started)
         {
-            Quietly("taking the hook out", () => CopyProgram.UnhookIfOurs(memory));
-            Quietly("switching the card off", Slot.Close);
-            Quietly("putting the window back", window.PutBack);
+            Quietly("taking the hook out", () => CopyProgram.UnhookIfOurs(memory), failures);
+            Quietly("switching the card off", Slot.Close, failures);
+            Quietly("putting the window back", window.PutBack, failures);
         }
 
-        Quietly("closing the device", usb.Dispose);
+        Quietly("closing the device", usb.Dispose, failures);
+        NothingFailed("it was closed", failures);
     }
 
     private void Start(string knownHandler, StageTimes? stages)
@@ -281,19 +308,38 @@ public sealed class Dt295Bridge
         stages?.Mark("copy program");
     }
 
-    private bool Quietly(string step, Action action)
+    private static void Quietly(string step, Action action, List<StepFailure> failures)
     {
         try
         {
             action();
-
-            return true;
         }
         catch (Exception failed) when (failed is not OutOfMemoryException)
         {
-            logger?.LogWarning("{Path}: {Step} failed: {Why}", usb.Path, step, failed.GetType().Name);
-
-            return false;
+            failures.Add(new StepFailure(step, failed));
         }
     }
+
+    private bool NothingFailed(string when, List<StepFailure> failures)
+    {
+        if (failures.Count is 0)
+        {
+            return true;
+        }
+
+        logger?.LogWarning(
+            failures.Count is 1
+                ? failures[0].Cause
+                : new AggregateException("More than one step failed; every step was still run.", failures.Select(failure => failure.Cause)),
+            "devices['{DeviceId}'] at {Path}: {Steps} failed as {When}; the steps after it were still run.",
+            DeviceId,
+            usb.Path,
+            string.Join(", ", failures.Select(failure => failure.Step)),
+            when
+        );
+
+        return false;
+    }
+
+    private sealed record StepFailure(string Step, Exception Cause);
 }

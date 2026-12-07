@@ -9,14 +9,24 @@ public static class EndpointBoundary
 {
     public const string Title = "unexpectedFailure";
 
-    public static void Guard(IApplicationBuilder app)
+    public static void Guard(IApplicationBuilder app) => Guard(app, AnswerWithAProblem);
+
+    public static void Guard(IApplicationBuilder app, Func<HttpContext, Task> answer)
     {
         ILogger logger = app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(EndpointBoundary));
 
-        app.Use((context, next) => InvokeAsync(context, next, logger));
+        app.Use((context, next) => InvokeAsync(context, next, logger, answer));
     }
 
-    public static async Task InvokeAsync(HttpContext context, RequestDelegate next, ILogger logger)
+    public static Task InvokeAsync(HttpContext context, RequestDelegate next, ILogger logger) =>
+        InvokeAsync(context, next, logger, AnswerWithAProblem);
+
+    public static async Task InvokeAsync(
+        HttpContext context,
+        RequestDelegate next,
+        ILogger logger,
+        Func<HttpContext, Task> answer
+    )
     {
         try
         {
@@ -35,11 +45,11 @@ public static class EndpointBoundary
                 context.Request.Path.Value
             );
 
-            await AnswerAsync(context);
+            await AnswerAsync(context, answer);
         }
     }
 
-    private static Task AnswerAsync(HttpContext context)
+    private static Task AnswerAsync(HttpContext context, Func<HttpContext, Task> answer)
     {
         if (context.Response.HasStarted)
         {
@@ -50,11 +60,14 @@ public static class EndpointBoundary
 
         context.Response.Clear();
 
-        return DriverApi.Problem(
+        return answer(context);
+    }
+
+    private static Task AnswerWithAProblem(HttpContext context) =>
+        DriverApi.Problem(
             context,
             StatusCodes.Status500InternalServerError,
             Title,
             $"The driver failed while answering {context.Request.Method} {context.Request.Path.Value}; its log says why."
         );
-    }
 }

@@ -298,5 +298,5 @@ public sealed class Dt295Stream : IDisposable
 
     private DvbDeviceException Stopped() =>
         fault as DvbDeviceException
-        ?? DvbFailure.Refused($"{usb.Path}: the stream stopped: {fault!.Message}");
+        ?? DvbFailure.Refused($"{usb.Path}: the stream stopped: {fault!.Message}", fault);
 }

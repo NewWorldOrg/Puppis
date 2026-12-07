@@ -185,16 +185,18 @@ public sealed class SlotCards(ILogger? logger, TimeProvider? clock = null) : IDe
 
         public CardIdentity? CardInHand => cards.CardInHand;
 
-        public IDescrambler? Open(HeadHold hold)
-        {
-            IDescrambler? opened = cards.Open(hold);
+        public IDescrambler? Open(HeadHold hold) => Ask(hold, TunedStream.Unnamed).Descrambler;
 
-            if (opened is not null)
+        public CardAnswer Ask(HeadHold hold, TunedStream stream)
+        {
+            CardAnswer answer = cards.Ask(hold, stream);
+
+            if (answer.Descrambler is not null)
             {
                 answered();
             }
 
-            return opened;
+            return answer;
         }
     }
 }

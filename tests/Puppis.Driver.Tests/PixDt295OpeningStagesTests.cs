@@ -221,7 +221,7 @@ public sealed partial class Dt295OpeningStagesTests
     [GeneratedRegex(@"/(\d+) requests")]
     private static partial Regex Requests();
 
-    [GeneratedRegex(@"^Information /dev/bus/usb/001/005: started, tuned to terrestrial channel 22 and streaming after \d+ ms; locked True, C/N \d+\.\d dB\.$")]
+    [GeneratedRegex(@"^Information devices\['usb1-2'\] at /dev/bus/usb/001/005: started, tuned to terrestrial channel 22 and streaming after \d+ ms; locked True, C/N \d+\.\d dB\.$")]
     private static partial Regex Summary();
 
     private sealed class CardsThatAreNotInTheSlot : IDescramblerFactory

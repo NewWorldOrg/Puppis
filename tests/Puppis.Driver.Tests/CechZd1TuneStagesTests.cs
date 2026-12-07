@@ -288,6 +288,6 @@ public sealed partial class CechZd1TuneStagesTests
     [GeneratedRegex(@"tune \d+ ms/(\d+) requests")]
     private static partial Regex TuneInTheSummary();
 
-    [GeneratedRegex(@"^Information /dev/bus/usb/001/002: started and tuned in \d+ ms in all \(bridge \d+ ms/\d+ requests, frontend \d+ ms/\d+ requests, capture \d+ ms/\d+ requests, tune \d+ ms/\d+ requests, start \d+ ms/\d+ requests\)\.$")]
+    [GeneratedRegex(@"^Information devices\['usb1-1'\] at /dev/bus/usb/001/002: started and tuned in \d+ ms in all \(bridge \d+ ms/\d+ requests, frontend \d+ ms/\d+ requests, capture \d+ ms/\d+ requests, tune \d+ ms/\d+ requests, start \d+ ms/\d+ requests\)\.$")]
     private static partial Regex Summary();
 }

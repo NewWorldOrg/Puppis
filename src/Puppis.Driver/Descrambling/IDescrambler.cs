@@ -11,11 +11,21 @@ public enum DescramblingFailure
     LenderRefused = 3,
 }
 
-public sealed class DescramblingException(string message, DescramblingFailure failure = DescramblingFailure.Unspecified)
-    : IOException(message)
+public sealed class DescramblingException(
+    string message,
+    DescramblingFailure failure = DescramblingFailure.Unspecified,
+    Exception? cause = null
+) : IOException(message, cause)
 {
     public DescramblingFailure Failure { get; } = failure;
 }
+
+public sealed record TunedStream(string DeviceId, string Channel)
+{
+    public static readonly TunedStream Unnamed = new("a tuner that was given no name", "a channel that was given no name");
+}
+
+public sealed record CardAnswer(IDescrambler? Descrambler, DescramblingException? Unanswered = null);
 
 public interface IDescrambler : IDisposable
 {
@@ -26,6 +36,8 @@ public interface IDescrambler : IDisposable
     byte[] WhatItCouldNotRead();
 
     IDescrambler? Afresh(HeadHold hold) => null;
+
+    IDescrambler? Afresh(HeadHold hold, TunedStream stream) => Afresh(hold);
 }
 
 public interface IDescramblerFactory
@@ -35,6 +47,8 @@ public interface IDescramblerFactory
     CardIdentity? CardInHand { get; }
 
     IDescrambler? Open(HeadHold hold);
+
+    CardAnswer Ask(HeadHold hold, TunedStream stream) => new(Open(hold));
 }
 
 public sealed class NoDescrambling : IDescramblerFactory
