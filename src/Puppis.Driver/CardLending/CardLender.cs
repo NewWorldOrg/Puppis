@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Logs;
 
 namespace Puppis.Driver.CardLending;
 
@@ -64,6 +65,8 @@ public sealed class CardLender : IDisposable
     private bool disposed;
 
     private bool turningAway;
+
+    private readonly LastingFailures refusals = new();
 
     private string? cardSilence;
 
@@ -185,10 +188,7 @@ public sealed class CardLender : IDisposable
         bool sameBorrower = issued.BorrowerNonce is not byte[] named || borrowerNonce.SequenceEqual(named);
         if (!sameBorrower || !CryptographicOperations.FixedTimeEquals(expected, request[LendingProtocol.NonceLength..]))
         {
-            logger?.LogWarning(
-                "A borrower at {Peer} could not prove it holds the card-lending key, so the card was not lent.",
-                peer
-            );
+            SayTheKeyWasNotProved(peer);
 
             return LendingReply.Refused(LendingReply.Forbidden, "proof");
         }
@@ -196,12 +196,7 @@ public sealed class CardLender : IDisposable
         TimeSpan[] samples = [.. issued.Samples, took];
         if (samples.Length < LendingProtocol.RoundTripProbes)
         {
-            logger?.LogWarning(
-                "A borrower at {Peer} asked for the card after {Probes} round trips rather than {Asked}, so the card was not lent.",
-                peer,
-                samples.Length,
-                LendingProtocol.RoundTripProbes
-            );
+            SayTooFewRoundTrips(peer, samples.Length);
 
             return LendingReply.Refused(LendingReply.Forbidden, "probes");
         }
@@ -209,13 +204,7 @@ public sealed class CardLender : IDisposable
         TimeSpan quickest = samples.Min();
         if (quickest > limits.RoundTrip)
         {
-            logger?.LogWarning(
-                "A borrower at {Peer} took {Quickest:F1} ms at the quickest of {Probes} round trips, longer than the {Most:F0} ms a household round trip is allowed, so the card was not lent.",
-                peer,
-                quickest.TotalMilliseconds,
-                samples.Length,
-                limits.RoundTrip.TotalMilliseconds
-            );
+            SayTheRoundTripIsTooLong(peer, quickest, samples.Length);
 
             return LendingReply.Refused(LendingReply.Forbidden, "round-trip");
         }
@@ -228,6 +217,62 @@ public sealed class CardLender : IDisposable
         );
 
         return Lend(connection, host, transcript, borrowerNonce, peer);
+    }
+
+    private bool IsTurnedAwayAgain(string? peer, string reason)
+    {
+        if (refusals.IsNew(peer ?? string.Empty, reason))
+        {
+            return false;
+        }
+
+        logger?.LogDebug("A borrower at {Peer} was turned away again for the reason already written.", peer);
+
+        return true;
+    }
+
+    private void SayTheKeyWasNotProved(string? peer)
+    {
+        if (IsTurnedAwayAgain(peer, "proof"))
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            "A borrower at {Peer} could not prove it holds the card-lending key, so the card was not lent; this is not written again for that address until the reason changes or the card is lent to it.",
+            peer
+        );
+    }
+
+    private void SayTooFewRoundTrips(string? peer, int probes)
+    {
+        if (IsTurnedAwayAgain(peer, "probes"))
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            "A borrower at {Peer} asked for the card after {Probes} round trips rather than {Asked}, so the card was not lent; this is not written again for that address until the reason changes or the card is lent to it.",
+            peer,
+            probes,
+            LendingProtocol.RoundTripProbes
+        );
+    }
+
+    private void SayTheRoundTripIsTooLong(string? peer, TimeSpan quickest, int probes)
+    {
+        if (IsTurnedAwayAgain(peer, "round-trip"))
+        {
+            return;
+        }
+
+        logger?.LogWarning(
+            "A borrower at {Peer} took {Quickest:F1} ms at the quickest of {Probes} round trips, longer than the {Most:F0} ms a household round trip is allowed, so the card was not lent; this is not written again for that address until the reason changes or the card is lent to it.",
+            peer,
+            quickest.TotalMilliseconds,
+            probes,
+            limits.RoundTrip.TotalMilliseconds
+        );
     }
 
     private LendingReply Lend(
@@ -247,6 +292,7 @@ public sealed class CardLender : IDisposable
             if (leases.Remove(connection, out Loan? previous))
             {
                 previous.Card.Dispose();
+                turningAway = false;
             }
 
             stopping = disposed;
@@ -286,6 +332,7 @@ public sealed class CardLender : IDisposable
                 lock (gate)
                 {
                     opening--;
+                    turningAway = false;
                 }
             }
         }
@@ -306,6 +353,10 @@ public sealed class CardLender : IDisposable
             {
                 leases[connection] = lease;
             }
+            else
+            {
+                turningAway = false;
+            }
 
             turnedAway = turnedAwayForTheCard;
             turnedAwayForTheCard = 0;
@@ -325,6 +376,11 @@ public sealed class CardLender : IDisposable
                 "The card answered again and is lent from here on, after {TurnedAway} requests for it were turned away.",
                 turnedAway
             );
+        }
+
+        if (refusals.Passed(peer ?? string.Empty))
+        {
+            logger?.LogInformation("The borrower at {Peer} that had been turned away was lent the card.", peer);
         }
 
         logger?.LogInformation("The card was lent to a borrower at {Peer}.", peer);

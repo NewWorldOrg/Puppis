@@ -17,6 +17,8 @@ public sealed class CardLenderLogTests
 
     private static readonly LendingKey Key = LendingKey.FromText(KeyText);
 
+    private static readonly LendingKey AnotherKey = LendingKey.FromText("another household key that is not the same one");
+
     private static readonly byte[] Ecm = Encoding.ASCII.GetBytes("synthetic ecm for lending");
 
     private readonly ManualTimeProvider time = new(new DateTimeOffset(2026, 10, 30, 21, 0, 0, TimeSpan.Zero));
@@ -125,6 +127,116 @@ public sealed class CardLenderLogTests
             ["192.0.2.20", "192.0.2.40"],
             log.Entries.Where(entry => entry.Level is LogLevel.Warning).Select(entry => entry.Values["Peer"])
         );
+    }
+
+    [Fact]
+    public void ALeaseSlotFreedByAnOpeningThatFailedLetsTheNextFullHouseBeWritten()
+    {
+        CardLender? lending = null;
+        bool failing = true;
+        using CardLender lender = Lender(
+            () =>
+            {
+                if (!failing)
+                {
+                    return cards.Open();
+                }
+
+                Assert.Equal(LendingReply.Busy, Asked(lending!, "connection-2", "192.0.2.20").Status);
+
+                throw new DescramblingException("No smart-card reader is attached.");
+            },
+            leases: 1
+        );
+        lending = lender;
+
+        Assert.Equal(LendingReply.NoCard, Asked(lender, "connection-1").Status);
+        failing = false;
+        Assert.Equal(LendingReply.Ok, Asked(lender, "connection-1").Status);
+        Assert.Equal(LendingReply.Busy, Asked(lender, "connection-3", "192.0.2.30").Status);
+
+        Assert.Equal(
+            ["192.0.2.20", "192.0.2.30"],
+            log.Saying("was turned away because all {Leases} leases are out").Select(entry => entry.Values["Peer"])
+        );
+        Assert.All(log.Saying("was turned away because all {Leases} leases are out"), entry => Assert.Equal(LogLevel.Warning, entry.Level));
+    }
+
+    [Fact]
+    public void ALeaseSlotFreedByABorrowerBorrowingAgainLetsTheNextFullHouseBeWritten()
+    {
+        using CardLender lender = Lender(leases: 1);
+        Asked(lender, "connection-1");
+        Assert.Equal(LendingReply.Busy, Asked(lender, "connection-2", "192.0.2.20").Status);
+
+        Assert.Equal(LendingReply.Ok, Asked(lender, "connection-1").Status);
+        Assert.Equal(LendingReply.Busy, Asked(lender, "connection-3", "192.0.2.30").Status);
+
+        Assert.Equal(
+            ["192.0.2.20", "192.0.2.30"],
+            log.Saying("was turned away because all {Leases} leases are out").Select(entry => entry.Values["Peer"])
+        );
+    }
+
+    [Fact]
+    public void ABorrowerThatCannotProveItHoldsTheKeyIsWrittenOnceForItsAddressAndOnceMoreWhenItIsLentTheCard()
+    {
+        using CardLender lender = Lender();
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            string connection = $"wrong-{attempt}";
+            BorrowerHandshake handshake = CardLenderTests.Probed(lender, connection, AnotherKey);
+
+            Assert.Equal(LendingReply.Forbidden, lender.Lease(connection, Host, handshake.Request, Peer).Status);
+        }
+
+        Assert.Equal([LogLevel.Warning, LogLevel.Debug, LogLevel.Debug], AboutLending.Select(entry => entry.Level));
+        Assert.StartsWith("A borrower at {Peer} could not prove it holds the card-lending key,", AboutLending[0].Template, StringComparison.Ordinal);
+        Assert.All(AboutLending, entry => Assert.Equal(Peer, entry.Values["Peer"]));
+
+        BorrowerHandshake elsewhere = CardLenderTests.Probed(lender, "wrong-4", AnotherKey);
+        Assert.Equal(LendingReply.Forbidden, lender.Lease("wrong-4", Host, elsewhere.Request, "192.0.2.20").Status);
+
+        Assert.Equal(LogLevel.Warning, AboutLending[^1].Level);
+        Assert.Equal("192.0.2.20", AboutLending[^1].Values["Peer"]);
+
+        Assert.Equal(LendingReply.Ok, Asked(lender, "right-1").Status);
+        Assert.Equal(LendingReply.Ok, Asked(lender, "right-2").Status);
+
+        CapturedLine again = Assert.Single(log.Saying("that had been turned away"));
+        Assert.Equal(LogLevel.Information, again.Level);
+        Assert.Equal("The borrower at {Peer} that had been turned away was lent the card.", again.Template);
+        Assert.Equal(Peer, again.Values["Peer"]);
+
+        BorrowerHandshake afterwards = CardLenderTests.Probed(lender, "wrong-5", AnotherKey);
+        Assert.Equal(LendingReply.Forbidden, lender.Lease("wrong-5", Host, afterwards.Request, Peer).Status);
+
+        Assert.Equal(3, log.Saying("could not prove it holds the card-lending key").Count(entry => entry.Level is LogLevel.Warning));
+    }
+
+    [Fact]
+    public void ABorrowerOnALinkTooSlowIsWrittenOnceForItsAddressAndAgainWhenTheReasonChanges()
+    {
+        using CardLender lender = new(Key, cards.Open, new CardLendingLimits(2, TimeSpan.FromMilliseconds(15)), time, log);
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            string connection = $"slow-{attempt}";
+            BorrowerHandshake handshake = CardLenderTests.Probed(lender, connection, clock: time, milliseconds: [16, 17, 16]);
+
+            Assert.Equal(LendingReply.Forbidden, lender.Lease(connection, Host, handshake.Request, Peer).Status);
+        }
+
+        Assert.Equal([LogLevel.Warning, LogLevel.Debug, LogLevel.Debug], log.Entries.Select(entry => entry.Level));
+        Assert.Contains("longer than the {Most:F0} ms a household round trip is allowed", log.Entries[0].Template, StringComparison.Ordinal);
+        Assert.Equal("A borrower at {Peer} was turned away again for the reason already written.", log.Entries[1].Template);
+
+        BorrowerHandshake early = BorrowerHandshake.Begin(Key, Host, lender.Challenge("early-1"));
+        Assert.Equal(LendingReply.Forbidden, lender.Lease("early-1", Host, early.Request, Peer).Status);
+
+        Assert.Equal(LogLevel.Warning, log.Entries[^1].Level);
+        Assert.Contains("round trips rather than {Asked}", log.Entries[^1].Template, StringComparison.Ordinal);
     }
 
     [Fact]
