@@ -216,6 +216,44 @@ public sealed class CardLenderLogTests
     }
 
     [Fact]
+    public void RefusalsFromMoreAddressesThanAreRememberedDropTheAddressHeardFromLongestAgo()
+    {
+        using CardLender lender = Lender();
+        int addresses = CardLender.RefusedAddressesRemembered + 1;
+
+        for (int address = 0; address < addresses; address++)
+        {
+            Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, $"flood-{address}", $"198.51.100.{address}").Status);
+        }
+
+        Assert.Equal(addresses, AboutLending.Count(entry => entry.Level is LogLevel.Warning));
+        Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, "flood-last-again", $"198.51.100.{addresses - 1}").Status);
+        Assert.Equal(LogLevel.Debug, AboutLending[^1].Level);
+        Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, "flood-first-again", "198.51.100.0").Status);
+        Assert.Equal(LogLevel.Warning, AboutLending[^1].Level);
+        Assert.Equal("198.51.100.0", AboutLending[^1].Values["Peer"]);
+    }
+
+    [Fact]
+    public void ARefusedAddressNotHeardFromForTheWindowIsForgottenAndWrittenAgainWhenItComesBack()
+    {
+        using CardLender lender = Lender();
+        Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, "wrong-1", Peer).Status);
+        time.Advance(CardLender.RefusalForgottenAfter - TimeSpan.FromSeconds(1));
+        Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, "wrong-2", Peer).Status);
+        Assert.Equal(LogLevel.Debug, AboutLending[^1].Level);
+
+        time.Advance(CardLender.RefusalForgottenAfter);
+        Assert.Equal(LendingReply.Forbidden, RefusedForItsKey(lender, "wrong-3", Peer).Status);
+
+        Assert.Equal(LogLevel.Warning, AboutLending[^1].Level);
+        Assert.Equal(2, log.Saying("could not prove it holds the card-lending key").Count(entry => entry.Level is LogLevel.Warning));
+    }
+
+    private static LendingReply RefusedForItsKey(CardLender lender, string connection, string peer) =>
+        lender.Lease(connection, Host, CardLenderTests.Probed(lender, connection, AnotherKey).Request, peer);
+
+    [Fact]
     public void ABorrowerOnALinkTooSlowIsWrittenOnceForItsAddressAndAgainWhenTheReasonChanges()
     {
         using CardLender lender = new(Key, cards.Open, new CardLendingLimits(2, TimeSpan.FromMilliseconds(15)), time, log);

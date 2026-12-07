@@ -66,7 +66,11 @@ public sealed class CardLender : IDisposable
 
     private bool turningAway;
 
-    private readonly LastingFailures refusals = new();
+    public const int RefusedAddressesRemembered = 32;
+
+    public static readonly TimeSpan RefusalForgottenAfter = TimeSpan.FromHours(1);
+
+    private readonly LastingFailures refusals;
 
     private string? cardSilence;
 
@@ -90,6 +94,7 @@ public sealed class CardLender : IDisposable
         this.limits = limits;
         this.time = time;
         this.logger = logger;
+        refusals = new LastingFailures(RefusedAddressesRemembered, RefusalForgottenAfter, time);
     }
 
     public int LeasesOut
