@@ -33,6 +33,7 @@ public sealed class IdleReceptionMeasurerTests
     private readonly CapturingLogger<IdleReceptionMeasurer> log = new();
     private DriverConfiguration configuration = Configured(true, ("north", DeviceKind.Terrestrial), ("south", DeviceKind.Terrestrial));
     private TunerSessionManager? made;
+    private ILogger<TunerSessionManager> managerLog = NullLogger<TunerSessionManager>.Instance;
 
     private static DriverConfiguration Configured(bool measureWhileIdle, params (string Id, DeviceKind Kind)[] devices) =>
         new(
@@ -48,7 +49,7 @@ public sealed class IdleReceptionMeasurerTests
             configuration,
             hardware,
             clock,
-            NullLogger<TunerSessionManager>.Instance,
+            managerLog,
             tunerGrace: grace,
             deviceCheck: hardware,
             reception: book
@@ -393,6 +394,27 @@ public sealed class IdleReceptionMeasurerTests
         clock.Advance(Gap);
 
         Assert.Null(measurer.MeasureIfDue());
+    }
+
+    [Fact]
+    public void ADeviceThatFailsWhileItsSignalIsReadIsWrittenOnceWithTheExceptionOfTheDevice()
+    {
+        configuration = Configured(true, ("north", DeviceKind.Terrestrial));
+        hardware.BreaksAtRead["north"] = 2;
+        Know(Here);
+        var said = new CapturingLogger<TunerSessionManager>();
+        managerLog = said;
+        Manager();
+        IdleReceptionMeasurer measurer = Measurer();
+        clock.Advance(Rested);
+
+        Assert.Equal(new IdleMeasurement("north", Here, IdleMeasurementEnd.DeviceFailed), measurer.MeasureIfDue());
+
+        CapturedLine failed = Assert.Single(said.Saying("failed while how well it receives was being measured"));
+        Assert.Equal(LogLevel.Warning, failed.Level);
+        Assert.IsType<IOException>(failed.Exception);
+        Assert.Equal("north", failed.Values["DeviceId"]);
+        Assert.DoesNotContain(log.Entries, entry => entry.Level >= LogLevel.Warning);
     }
 
     [Fact]

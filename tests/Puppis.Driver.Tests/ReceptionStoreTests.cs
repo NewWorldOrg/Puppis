@@ -1,3 +1,7 @@
+using System.Text.Json;
+
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Reception;
@@ -23,6 +27,8 @@ public sealed class ReceptionStoreTests : IDisposable
 
     private readonly List<string> written = [];
 
+    private Exception? writingFails;
+
     private (ReceptionBook Book, ReceptionStore Store) Open(string? directory)
     {
         var book = new ReceptionBook();
@@ -33,6 +39,11 @@ public sealed class ReceptionStoreTests : IDisposable
             log,
             write: (to, contents) =>
             {
+                if (writingFails is { } failure)
+                {
+                    throw failure;
+                }
+
                 AtomicFile.Replace(to, contents);
 
                 lock (written)
@@ -149,6 +160,76 @@ public sealed class ReceptionStoreTests : IDisposable
         Assert.Equal(2, book.StandingOf("north", Here).Kept);
         Assert.Equal(afterLoading + 1, log.Lines.Count);
         Assert.StartsWith("Warning ", log.Lines.Last(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AFileThatCannotBeReadIsWrittenWithTheExceptionThatSaysWhy()
+    {
+        File.WriteAllText(Saved, "{ not json at all");
+
+        Open(root);
+
+        CapturedLine unreadable = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, unreadable.Level);
+        Assert.IsType<JsonException>(unreadable.Exception, exactMatch: false);
+        Assert.Equal(Saved, unreadable.Values["Path"]);
+    }
+
+    [Fact]
+    public void RecordsThatCannotBeSavedAreWrittenOnceWithTheExceptionAndOnceMoreWhenTheyAreSavedAgain()
+    {
+        (ReceptionBook book, ReceptionStore store) = Open(root);
+        int afterLoading = log.Entries.Count;
+        var full = new IOException("no space is left where the records are saved");
+        writingFails = full;
+
+        Use(book, "north");
+        store.Flush();
+        Use(book, "north");
+        store.Flush();
+
+        CapturedLine failed = Assert.Single(log.Entries.Skip(afterLoading));
+        Assert.Equal(LogLevel.Warning, failed.Level);
+        Assert.Same(full, failed.Exception);
+        Assert.Equal(Saved, failed.Values["Path"]);
+
+        writingFails = null;
+        Use(book, "north");
+        store.Flush();
+        Use(book, "north");
+        store.Flush();
+
+        CapturedLine again = Assert.Single(log.Entries.Skip(afterLoading + 1));
+        Assert.Equal(LogLevel.Information, again.Level);
+        Assert.Equal("How well each tuner receives each channel is saved at {Path} again.", again.Template);
+        Assert.Null(again.Exception);
+        Assert.Equal(Saved, again.Values["Path"]);
+        Assert.Equal(2, written.Count);
+    }
+
+    [Fact]
+    public void ASaveThatFailsInAWayNothingForesawOnTheTimerIsWrittenWithItsExceptionAndTheNextChangeIsStillSaved()
+    {
+        (ReceptionBook book, _) = Open(root);
+        int afterLoading = log.Entries.Count;
+        var broken = new InvalidOperationException("the records could not be written for a reason nothing foresaw");
+        writingFails = broken;
+
+        Use(book, "north");
+        clock.Advance(ReceptionStore.DefaultSaveDelay);
+
+        CapturedLine failed = Assert.Single(log.Entries.Skip(afterLoading));
+        Assert.Equal(LogLevel.Error, failed.Level);
+        Assert.Same(broken, failed.Exception);
+        Assert.StartsWith("Saving how well each tuner receives each channel failed in a way nothing foresaw;", failed.Template, StringComparison.Ordinal);
+        Assert.Empty(written);
+
+        writingFails = null;
+        Use(book, "north");
+        clock.Advance(ReceptionStore.DefaultSaveDelay);
+
+        Assert.Single(written);
+        Assert.Single(log.Entries.Skip(afterLoading));
     }
 
     [Fact]

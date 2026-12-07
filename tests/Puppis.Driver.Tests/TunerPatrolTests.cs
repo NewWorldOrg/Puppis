@@ -1,5 +1,7 @@
 using System.Net;
 
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Tuning;
@@ -182,6 +184,63 @@ public sealed class TunerPatrolTests
 
         Assert.Null(book.For(Configuration.Devices![0]).Present);
         Assert.True(book.For(Configuration.Devices![1]).Present);
+    }
+
+    [Fact]
+    public void ATunerThatCannotBeLookedForIsWrittenAsAWarningWithItsException()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var book = new TunerHardwareBook(Configuration, clock);
+        var presence = new ScriptedPresence();
+        presence.Throwing.Add("adapter0.frontend0");
+        var log = new CapturingLogger<TunerPatrol>();
+
+        new TunerPatrol(Configuration, book, presence, () => [], clock, log).Walk();
+
+        CapturedLine failed = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, failed.Level);
+        Assert.IsType<ArgumentException>(failed.Exception);
+        Assert.Equal("adapter0.frontend0", failed.Values["DeviceId"]);
+        Assert.Equal(TunerPatrol.Interval, failed.Values["Interval"]);
+    }
+
+    [Fact]
+    public void WhatFollowsFromLookingAtOneTunerFailingIsWrittenWithItsExceptionAndTheOtherTunersAreStillLookedFor()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var book = new TunerHardwareBook(Configuration, clock);
+        var presence = new ScriptedPresence();
+        var log = new CapturingLogger<TunerPatrol>();
+        var broken = new InvalidOperationException("synthetic: what follows from the look failed in a way nothing foresaw");
+        List<string> followed = [];
+        var patrol = new TunerPatrol(
+            Configuration,
+            book,
+            presence,
+            () => [],
+            clock,
+            log,
+            (device, _) =>
+            {
+                followed.Add(device.Id!);
+
+                if (device.Id == "adapter0.frontend0")
+                {
+                    throw broken;
+                }
+            }
+        );
+
+        patrol.Walk();
+
+        Assert.Equal(["adapter0.frontend0", "adapter1.frontend0"], followed);
+        Assert.True(book.For(Configuration.Devices![1]).Present);
+        CapturedLine failed = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Error, failed.Level);
+        Assert.Same(broken, failed.Exception);
+        Assert.StartsWith("Looking for the tuner {DeviceId} failed part way,", failed.Template, StringComparison.Ordinal);
+        Assert.Equal("adapter0.frontend0", failed.Values["DeviceId"]);
+        Assert.Equal(TunerPatrol.Interval, failed.Values["Interval"]);
     }
 
     [Fact]

@@ -291,12 +291,32 @@ public sealed class SlotCardsTests
         var logger = new CapturingLogger<TunerDeviceFactory>();
         var slots = new SlotCards(null);
         (DevicePacing pacing, _, _) = UsbTestSupport.Pacing();
-        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(new IOException("bus gone")), pacing, slots, logger: logger);
+        var gone = new IOException("bus gone");
+        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(gone), pacing, slots, logger: logger);
 
         factory.Looked(Tuner, present: true);
 
         Assert.False(Claims(slots));
-        Assert.Contains(logger.Lines, line => line.StartsWith("Warning", StringComparison.Ordinal));
+        CapturedLine unseen = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, unseen.Level);
+        Assert.Same(gone, unseen.Exception);
+        Assert.Equal("usb1-2", unseen.Values["DeviceId"]);
+        Assert.StartsWith("devices['{DeviceId}']: whether the tuner holds a card could not be looked at,", unseen.Template, StringComparison.Ordinal);
+        factory.Dispose();
+    }
+
+    [Fact]
+    public void ALookThatFailsInAWayNothingForesawIsLeftToWhoeverAskedForTheLook()
+    {
+        var logger = new CapturingLogger<TunerDeviceFactory>();
+        var slots = new SlotCards(null);
+        (DevicePacing pacing, _, _) = UsbTestSupport.Pacing();
+        var broken = new InvalidOperationException("synthetic: the bus was in a state nothing foresaw");
+        TunerDeviceFactory factory = TunerDeviceFactory.Using(Configuration(), new UnreadableHost(broken), pacing, slots, logger: logger);
+
+        Assert.Same(broken, Assert.Throws<InvalidOperationException>(() => factory.Looked(Tuner, present: true)));
+
+        Assert.Empty(logger.Entries);
         factory.Dispose();
     }
 
