@@ -1,9 +1,15 @@
+using Microsoft.Extensions.Logging;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 
 namespace Puppis.Driver.Tuning;
 
-public sealed class TunerLedgerStore(DriverConfiguration configuration, string? path)
+public sealed class TunerLedgerStore(
+    DriverConfiguration configuration,
+    string? path,
+    ILogger<TunerLedgerStore>? logger = null
+)
 {
     private readonly Lock gate = new();
 
@@ -46,9 +52,20 @@ public sealed class TunerLedgerStore(DriverConfiguration configuration, string? 
                 saved?.Devices ?? configuration.Devices
             );
 
-            return revision.TryGetDevices(out IReadOnlyList<DeviceSettings>? devices)
-                ? Write(saved, devices, revision)
-                : revision;
+            if (!revision.TryGetDevices(out IReadOnlyList<DeviceSettings>? devices))
+            {
+                return revision;
+            }
+
+            LedgerRevision written = Write(saved, devices, revision);
+
+            if (written.Refusal is LedgerRefusal.None
+                && !string.Equals(SavedHashOf(saved), TunerLedger.Fingerprint(devices), StringComparison.Ordinal))
+            {
+                logger?.LogInformation("The tuner ledger was saved with {Count} tuners.", devices.Count);
+            }
+
+            return written;
         }
     }
 
@@ -81,7 +98,18 @@ public sealed class TunerLedgerStore(DriverConfiguration configuration, string? 
                 .. current.Select(device => ReferenceEquals(device, named) ? device with { LnbPower = on } : device),
             ];
 
-            return Write(saved, devices, LedgerRevision.Accepted(devices));
+            LedgerRevision written = Write(saved, devices, LedgerRevision.Accepted(devices));
+
+            if (written.Refusal is LedgerRefusal.None && named.LnbPower != on)
+            {
+                logger?.LogInformation(
+                    "LNB power of {DeviceId} was switched {OnOrOff}.",
+                    deviceId,
+                    on ? "on" : "off"
+                );
+            }
+
+            return written;
         }
     }
 
@@ -131,6 +159,12 @@ public sealed class TunerLedgerStore(DriverConfiguration configuration, string? 
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            logger?.LogWarning(
+                error,
+                "The tuner ledger could not be written to {Path}; the one already saved is untouched.",
+                path
+            );
+
             return LedgerRevision.Refused(
                 LedgerRefusal.Unwritable,
                 "The ledger could not be written where this driver keeps it; the one already saved is untouched."

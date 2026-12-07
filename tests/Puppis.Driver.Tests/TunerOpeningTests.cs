@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Contracts;
@@ -37,13 +38,14 @@ public sealed class TunerOpeningTests : IDisposable
         ITunerDeviceFactory factory,
         TimeSpan? grace = null,
         TimeSpan? openLimit = null,
-        DriverConfiguration? configuration = null
+        DriverConfiguration? configuration = null,
+        ILogger<TunerSessionManager>? logger = null
     ) =>
         new(
             configuration ?? Configuration("adapter0"),
             factory,
             TimeProvider.System,
-            NullLogger<TunerSessionManager>.Instance,
+            logger ?? NullLogger<TunerSessionManager>.Instance,
             tunerGrace: grace,
             handOverLimit: Deadlock,
             openLimit: openLimit
@@ -342,6 +344,36 @@ public sealed class TunerOpeningTests : IDisposable
         Assert.Contains("did not open", refused.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("let go", refused.Detail, StringComparison.Ordinal);
         Assert.Equal(TunerAllocationState.Tuning, Assert.Single(manager.Allocations()).State);
+
+        factory.Open();
+    }
+
+    [Fact]
+    public async Task AnOpenThatNeverReturnsLeavesAWarningNamingTheRequestItRefused()
+    {
+        var factory = new GatedFactory();
+        var log = new CapturingLogger<TunerSessionManager>();
+        TimeSpan limit = TimeSpan.FromMilliseconds(300);
+        TunerSessionManager manager = Manager(factory, openLimit: limit, logger: log);
+        using var leaving = new CancellationTokenSource();
+
+        Task<SessionStart> live = manager.BeginAsync(Request("live", SessionPurpose.Live), leaving.Token);
+        factory.AwaitOpening();
+        Task<SessionStart> recording = manager.BeginAsync(Request("rec", SessionPurpose.Recording));
+        await leaving.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => live.WaitAsync(Deadlock));
+
+        SessionStart refused = await recording.WaitAsync(Deadlock);
+
+        Assert.Equal(SessionRefusal.DeviceUnavailable, refused.Refusal);
+
+        CapturedLine line = Assert.Single(log.Saying("did not open within"));
+        Assert.Equal(LogLevel.Warning, line.Level);
+        Assert.Null(line.Exception);
+        Assert.Equal("adapter0", line.Values["DeviceId"]);
+        Assert.Equal("rec", line.Values["SessionId"]);
+        Assert.Equal(limit, line.Values["Limit"]);
+        Assert.EndsWith("the request is refused.", line.Message, StringComparison.Ordinal);
 
         factory.Open();
     }

@@ -18,6 +18,8 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
     private readonly ILogger? logger;
 
+    private readonly string deviceId;
+
     private HeadHold hold;
 
     private readonly Lock gate = new();
@@ -44,7 +46,8 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         IDescramblerFactory? cards = null,
         TimeProvider? time = null,
         ILogger? logger = null,
-        HeadHold? hold = null
+        HeadHold? hold = null,
+        string? deviceId = null
     )
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -62,6 +65,7 @@ public sealed class DescramblingTunerDevice : ITunerDevice
         this.cards = cards;
         this.time = time ?? TimeProvider.System;
         this.logger = logger;
+        this.deviceId = deviceId ?? "a tuner that was given no name";
         this.hold = hold ?? HeadHold.EveryProgramme;
         asksAgainAt = this.time.GetUtcNow() + BetweenAsksForTheCard;
     }
@@ -177,7 +181,8 @@ public sealed class DescramblingTunerDevice : ITunerDevice
                 {
                     descrambler = answered;
                     logger?.LogInformation(
-                        "A card answered the reader again, so what this tuner carries is unscrambled from here on."
+                        "A card answered the reader again while {DeviceId} was read, so what this tuner carries is unscrambled from here on.",
+                        deviceId
                     );
 
                     return answered;
@@ -248,7 +253,8 @@ public sealed class DescramblingTunerDevice : ITunerDevice
 
         logger?.LogError(
             stopped,
-            "The card stopped answering, so this tuner is read as it comes until a card answers again and what it carries stays scrambled until then; the scrambled-packet count says how much."
+            "The card stopped answering while {DeviceId} was read, so this tuner is read as it comes until a card answers again and what it carries stays scrambled until then; the scrambled-packet count says how much.",
+            deviceId
         );
 
         return swallowed.Length is 0 ? asRead : [.. swallowed, .. asRead];

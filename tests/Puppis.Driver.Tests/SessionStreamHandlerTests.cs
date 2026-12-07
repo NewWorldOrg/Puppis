@@ -335,7 +335,7 @@ public sealed class SessionStreamHandlerTests : IDisposable
         await streaming.WaitAsync(Patience);
 
         Assert.NotNull(session.SinceTheHeadWasHandedOn);
-        Assert.Single(log.Lines);
+        Assert.Single(log.Saying("reader attached to the stream"));
     }
 
     [Fact]
@@ -362,7 +362,7 @@ public sealed class SessionStreamHandlerTests : IDisposable
 
         Assert.Matches(
             @"^Information A survey reader attached to the stream of session late-one \(live\) on adapter0 \d+\.\d ms after the session was created; the head of the stream had been handed on \d+\.\d ms before\.$",
-            Assert.Single(log.Lines)
+            Assert.Single(log.Lines, line => line.Contains("reader attached to the stream", StringComparison.Ordinal))
         );
     }
 

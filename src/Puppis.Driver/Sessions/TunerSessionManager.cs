@@ -229,10 +229,7 @@ public sealed class TunerSessionManager(
             .Where(session => session.Purpose is SessionPurpose.Recording)
             .ToArray();
 
-        foreach (TunerSession? session in running.Except(recordings))
-        {
-            session.Stop();
-        }
+        StopForShutdown([.. running.Except(recordings)]);
 
         Task everyone = Task.WhenAll(running.Select(session => session.Completion));
 
@@ -277,6 +274,24 @@ public sealed class TunerSessionManager(
         }
 
         pool.Dispose();
+    }
+
+    private void StopForShutdown(TunerSession[] stopped)
+    {
+        try
+        {
+            foreach (TunerSession session in stopped)
+            {
+                SayItWasAskedToStop(session.SessionId, "the driver is stopping");
+            }
+        }
+        finally
+        {
+            foreach (TunerSession session in stopped)
+            {
+                session.Stop();
+            }
+        }
     }
 
     private void GiveUpOn(TunerSession[] running)
@@ -699,13 +714,6 @@ public sealed class TunerSessionManager(
                 continue;
             }
 
-            logger.LogWarning(
-                "Session {SessionId} on {DeviceId} is being cut off: {Detail}",
-                loser.SessionId.Value,
-                loser.DeviceId,
-                grant.Detail
-            );
-
             loser.Preempt(grant.Detail);
         }
 
@@ -774,6 +782,12 @@ public sealed class TunerSessionManager(
                 $"The device '{deviceId}' did not open within {opening}."
             );
             pool.OpenTookTooLong(ticket, failed);
+            logger.LogWarning(
+                "The device {DeviceId} did not open within {Limit} for session {SessionId}; the request is refused.",
+                deviceId,
+                opening,
+                sessionId.Value
+            );
         }
 
         if (failed is not null)
@@ -802,8 +816,27 @@ public sealed class TunerSessionManager(
             now,
             endsAt,
             holds: true,
-            tuned: ticket.Tunes
+            tuned: ticket.Tunes,
+            origin: SessionOrigin.Of(ticket)
         );
+    }
+
+    private sealed record SessionOrigin(string How, SessionId? Other = null)
+    {
+        public static SessionOrigin Of(OpenTicket ticket) =>
+            ticket switch
+            {
+                { Starts: true, Retuning: null } => new SessionOrigin("the tuner was opened afresh"),
+                { Starts: true } => new SessionOrigin("the tuner was open on another channel and was tuned to this one"),
+                { Tunes: true } => new SessionOrigin("the tuner was already being opened for this channel"),
+                _ => new SessionOrigin("the tuner was already open on this channel"),
+            };
+
+        public static SessionOrigin ReadingThrough(TunerSession host) =>
+            new("it reads the stream through", host.SessionId);
+
+        public static SessionOrigin TakingOverFrom(TunerSession outgoing) =>
+            new("it took the tuner over from", outgoing.SessionId);
     }
 
     private static string WhyTheWaitRanOut(TunerClearance clearance, string deviceId, SessionId sessionId, TimeSpan limit) =>
@@ -896,18 +929,59 @@ public sealed class TunerSessionManager(
         }
         catch (Exception error)
         {
-            Report(() => pool.OpenFailed(
-                ticket,
-                RefusalForTheOpen(deviceId, request, error),
-                error,
-                () => NoteTheFailedOpen(deviceId, request, error)
-            ), deviceId);
+            TheOpenFailed(ticket, request, error);
 
             return;
         }
 
         Report(() => pool.Opened(ticket, opened), deviceId);
     }
+
+    private void TheOpenFailed(OpenTicket ticket, StartSessionRequest request, Exception error)
+    {
+        string deviceId = ticket.DeviceId;
+
+        try
+        {
+            SayTheOpenFailed(ticket, request, error);
+        }
+        finally
+        {
+            Report(() => pool.OpenFailed(
+                ticket,
+                RefusalForTheOpen(deviceId, request, error),
+                error,
+                () => NoteTheFailedOpen(deviceId, request, error)
+            ), deviceId);
+        }
+    }
+
+    private void SayTheOpenFailed(OpenTicket ticket, StartSessionRequest request, Exception error)
+    {
+        if (error is OperationCanceledException && ticket.Stopping.IsCancellationRequested)
+        {
+            return;
+        }
+
+        logger.Log(
+            LevelOfAFailedOpen(request.Purpose, error),
+            error,
+            "The device {DeviceId} could not be opened on {Channel} for the {Purpose} session {SessionId} ({Refusal}); the request is refused.",
+            ticket.DeviceId,
+            TuningKey.Of(request),
+            SessionPurposeConverter.WireName(request.Purpose),
+            request.SessionId.Value,
+            RefusalForTheOpen(ticket.DeviceId, request, error).Refusal
+        );
+    }
+
+    private static LogLevel LevelOfAFailedOpen(SessionPurpose purpose, Exception error) =>
+        error switch
+        {
+            DvbDeviceException { Failure: TuningFailure.NoLock } when purpose is SessionPurpose.Scan => LogLevel.Debug,
+            DvbDeviceException { Failure: TuningFailure.NoLock or TuningFailure.LockedWithoutData } => LogLevel.Warning,
+            _ => LogLevel.Error,
+        };
 
     private ITunerDevice RetuneOrOpen(
         ITunerDevice held,
@@ -1079,6 +1153,7 @@ public sealed class TunerSessionManager(
             endsAt,
             holds: false,
             tuned: false,
+            origin: SessionOrigin.ReadingThrough(host),
             ridesOn: host,
             seat: seat
         );
@@ -1155,6 +1230,7 @@ public sealed class TunerSessionManager(
             endsAt,
             holds: true,
             tuned: false,
+            origin: SessionOrigin.TakingOverFrom(outgoing),
             demoting: outgoing
         );
     }
@@ -1207,6 +1283,7 @@ public sealed class TunerSessionManager(
         DateTimeOffset endsAt,
         bool holds,
         bool tuned,
+        SessionOrigin origin,
         TunerSession? ridesOn = null,
         SessionSubscription? seat = null,
         TunerSession? demoting = null
@@ -1289,7 +1366,7 @@ public sealed class TunerSessionManager(
 
         try
         {
-            return await LaunchAsync(request, claim, session, claimed, deviceId, holds, tuned, demoting);
+            return await LaunchAsync(request, claim, session, claimed, deviceId, holds, tuned, origin, demoting);
         }
         catch
         {
@@ -1307,6 +1384,7 @@ public sealed class TunerSessionManager(
         string deviceId,
         bool holds,
         bool tuned,
+        SessionOrigin origin,
         TunerSession? demoting
     )
     {
@@ -1411,8 +1489,86 @@ public sealed class TunerSessionManager(
         reception?.Know(TuningKey.Of(request));
         Announce();
         claim.PassTo(session);
+        SayItStarted(session, TuningKey.Of(request), origin);
 
         return SessionStart.Started(session);
+    }
+
+    private void SayItStarted(TunerSession session, TuningKey channel, SessionOrigin origin)
+    {
+        string purpose = SessionPurposeConverter.WireName(session.Purpose);
+
+        if (session.RecordingId is { } recordingId)
+        {
+            SayTheRecordingStarted(session, recordingId, purpose, channel, origin);
+
+            return;
+        }
+
+        if (origin.Other is { } other)
+        {
+            logger.LogInformation(
+                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}; {How} session {Other}.",
+                session.SessionId.Value,
+                purpose,
+                session.DeviceId,
+                channel,
+                session.EndsAt,
+                origin.How,
+                other.Value
+            );
+
+            return;
+        }
+
+        logger.LogInformation(
+            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}; {How}.",
+            session.SessionId.Value,
+            purpose,
+            session.DeviceId,
+            channel,
+            session.EndsAt,
+            origin.How
+        );
+    }
+
+    private void SayTheRecordingStarted(
+        TunerSession session,
+        string recordingId,
+        string purpose,
+        TuningKey channel,
+        SessionOrigin origin
+    )
+    {
+        if (origin.Other is { } other)
+        {
+            logger.LogInformation(
+                "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}, writing the recording {RecordingId} under {OutputRoot}; {How} session {Other}.",
+                session.SessionId.Value,
+                purpose,
+                session.DeviceId,
+                channel,
+                session.EndsAt,
+                recordingId,
+                session.OutputRoot,
+                origin.How,
+                other.Value
+            );
+
+            return;
+        }
+
+        logger.LogInformation(
+            "Session {SessionId} ({Purpose}) started on {DeviceId} for {Channel} until {EndsAt}, writing the recording {RecordingId} under {OutputRoot}; {How}.",
+            session.SessionId.Value,
+            purpose,
+            session.DeviceId,
+            channel,
+            session.EndsAt,
+            recordingId,
+            session.OutputRoot,
+            origin.How
+        );
     }
 
     private void Abandon(TunerSession session, string? claimed, TunerClaim claim)
@@ -1627,11 +1783,7 @@ public sealed class TunerSessionManager(
                 : SessionStopOutcome.NoSuchSession;
         }
 
-        logger.LogInformation(
-            "Session {SessionId} was asked to stop: {Reason}",
-            sessionId.Value,
-            reason
-        );
+        SayItWasAskedToStop(sessionId, reason);
         session.Stop();
 
         try
@@ -1640,11 +1792,29 @@ public sealed class TunerSessionManager(
 
             return SessionStopOutcome.Stopped;
         }
-        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
+        catch (TimeoutException)
+        {
+            logger.LogWarning(
+                "Session {SessionId} on {DeviceId} had not ended {Limit} after it was asked to stop; it is left to end on its own.",
+                sessionId.Value,
+                session.DeviceId,
+                letGo
+            );
+
+            return SessionStopOutcome.Stopping;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return SessionStopOutcome.Stopping;
         }
     }
+
+    private void SayItWasAskedToStop(SessionId sessionId, string reason) =>
+        logger.LogInformation(
+            "Session {SessionId} was asked to stop: {Reason}",
+            sessionId.Value,
+            reason
+        );
 
     private void PassTheTunerOn(TunerSession leaving)
     {
@@ -1994,6 +2164,7 @@ public sealed class TunerSessionManager(
         if (plan is null)
         {
             logger.LogError(
+                cause,
                 "The device {DeviceId} failed to receive {Channels} one after another and {NotTriedAgain}",
                 deviceId,
                 string.Join(", ", channels),
@@ -2004,6 +2175,7 @@ public sealed class TunerSessionManager(
         }
 
         logger.LogWarning(
+            cause,
             "The device {DeviceId} failed to receive {Channels} one after another, so it is not handed out until it opens again; it is tried again at {NextTryAt}.",
             deviceId,
             string.Join(", ", channels),
@@ -2167,7 +2339,15 @@ public sealed class TunerSessionManager(
             return false;
         }
 
-        pool.Turn(deviceId, !disabled);
+        if (pool.Turn(deviceId, !disabled))
+        {
+            logger.LogInformation(
+                "The tuner {DeviceId} was {Change} over the API.",
+                deviceId,
+                disabled ? "disabled" : "enabled"
+            );
+        }
+
         healthChangedAt[deviceId] = timeProvider.GetUtcNow();
 
         events?.Signal(DriverEvents.TunerHealthChanged);

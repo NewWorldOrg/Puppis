@@ -57,6 +57,34 @@ public sealed class DriverStartupTests
     }
 
     [Fact]
+    public void AFailureOfTheHostIsPrintedWithItsTypeAndWhereItWasThrown()
+    {
+        var writer = new StringWriter();
+        Exception thrown = Thrown(new IOException("the socket could not be given its permissions"));
+
+        int exitCode = DriverStartup.ReportFailure(thrown, writer);
+
+        string written = writer.ToString();
+        Assert.Equal(DriverStartup.StoppedEarlyExitCode, exitCode);
+        Assert.Contains("The driver stopped: ", written, StringComparison.Ordinal);
+        Assert.Contains(typeof(IOException).FullName!, written, StringComparison.Ordinal);
+        Assert.Contains("the socket could not be given its permissions", written, StringComparison.Ordinal);
+        Assert.Contains(nameof(Thrown), written, StringComparison.Ordinal);
+    }
+
+    private static Exception Thrown(Exception failure)
+    {
+        try
+        {
+            throw failure;
+        }
+        catch (IOException caught)
+        {
+            return caught;
+        }
+    }
+
+    [Fact]
     public void AStopThatWasAskedForIsASuccess()
     {
         Assert.Equal(0, DriverStartup.ExitCodeFor(stopWasAsked: true));

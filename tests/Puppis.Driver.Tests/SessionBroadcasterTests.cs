@@ -73,6 +73,51 @@ public sealed class SessionBroadcasterTests
     }
 
     [Fact]
+    public void ASurveyReaderThatIsCutOffIsToldToWhoeverOwnsTheStreamWithTheLimitItRanPast()
+    {
+        List<(SessionSubscription Reader, TimeSpan Limit)> cutOff = [];
+        TimeSpan limit = TimeSpan.FromMilliseconds(50);
+        using var broadcaster = new SessionBroadcaster(
+            surveyCapacity: 1,
+            surveyBlockLimit: limit,
+            readerCutOff: (reader, ranPast) => cutOff.Add((reader, ranPast))
+        );
+
+        Assert.True(broadcaster.TrySubscribe(SubscriberKind.Survey, out SessionSubscription? subscription));
+
+        broadcaster.Publish(new byte[188]);
+
+        Assert.Empty(cutOff);
+
+        broadcaster.Publish(new byte[188]);
+        broadcaster.Publish(new byte[188]);
+
+        (SessionSubscription reader, TimeSpan ranPast) = Assert.Single(cutOff);
+        Assert.Same(subscription, reader);
+        Assert.Equal(limit, ranPast);
+    }
+
+    [Fact]
+    public void AReaderThatLeavesOnItsOwnIsNotToldAsOneThatWasCutOff()
+    {
+        int cutOff = 0;
+        using var broadcaster = new SessionBroadcaster(
+            surveyCapacity: 1,
+            surveyBlockLimit: TimeSpan.FromMilliseconds(50),
+            readerCutOff: (_, _) => cutOff++
+        );
+
+        Assert.True(broadcaster.TrySubscribe(SubscriberKind.Survey, out SessionSubscription? subscription));
+
+        broadcaster.Publish(new byte[188]);
+        broadcaster.Unsubscribe(subscription);
+        broadcaster.Publish(new byte[188]);
+        broadcaster.Close(null);
+
+        Assert.Equal(0, cutOff);
+    }
+
+    [Fact]
     public void TheSurveyBufferIsBoundedByTheLimitAndNotByTheNumberOfCallers()
     {
         using var broadcaster = new SessionBroadcaster(

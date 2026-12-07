@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -94,14 +96,26 @@ public static class SessionStreamHandler
 
         ReportTheReader(logger, session, kind);
 
+        long attachedAt = Stopwatch.GetTimestamp();
+
         try
         {
-            await PumpAsync(
+            string why = await PumpAsync(
                 context,
+                manager,
                 session,
                 subscription,
                 conclusionGrace ?? DefaultConclusionGrace,
                 streamsDetaching
+            );
+
+            logger?.LogInformation(
+                "The {Kind} reader left the stream of session {SessionId} on {DeviceId} after {Seconds:0.0} s: {Why}.",
+                SubscriberKinds.NameOf(kind),
+                session.SessionId.Value,
+                session.DeviceId,
+                Stopwatch.GetElapsedTime(attachedAt).TotalSeconds,
+                why
             );
         }
         finally
@@ -113,7 +127,7 @@ public static class SessionStreamHandler
     private static void ReportTheReader(ILogger? logger, TunerSession session, SubscriberKind kind) =>
         logger?.LogInformation(
             "A {Kind} reader attached to the stream of session {SessionId} ({Purpose}) on {DeviceId} {Milliseconds:0.0} ms after the session was created; the head of the stream {Head}.",
-            NameOf(kind),
+            SubscriberKinds.NameOf(kind),
             session.SessionId.Value,
             SessionPurposeConverter.WireName(session.Purpose),
             session.DeviceId,
@@ -123,16 +137,9 @@ public static class SessionStreamHandler
                 : "had not been handed on yet"
         );
 
-    private static string NameOf(SubscriberKind kind) =>
-        kind switch
-        {
-            SubscriberKind.Survey => DriverEndpoints.SurveySubscriber,
-            SubscriberKind.Piggyback => DriverEndpoints.PiggybackSubscriber,
-            _ => DriverEndpoints.ViewerSubscriber,
-        };
-
-    private static async Task PumpAsync(
+    private static async Task<string> PumpAsync(
         HttpContext context,
+        TunerSessionManager manager,
         TunerSession session,
         SessionSubscription subscription,
         TimeSpan conclusionGrace,
@@ -159,31 +166,91 @@ public static class SessionStreamHandler
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            return;
+            return TheReaderWentAway;
         }
-        catch (Exception)
+        catch (Exception) when (leash.IsCancellationRequested || EndedOnTheSessionsSide(subscription))
         {
-            context.Abort();
-
-            return;
+            return CutOff(context, WhyItEnded(context, manager, subscription, streamsDetaching));
         }
 
         if (!await EndedCleanlyAsync(session, subscription, conclusionGrace))
         {
-            context.Abort();
-
-            return;
+            return CutOff(context, WhyItEnded(context, manager, subscription, streamsDetaching));
         }
 
         try
         {
             await context.Response.Body.FlushAsync(leash.Token);
         }
-        catch (Exception)
+        catch (Exception) when (leash.IsCancellationRequested)
         {
-            context.Abort();
+            return CutOff(context, WhyItEnded(context, manager, subscription, streamsDetaching));
         }
+
+        return TheSessionEnded(subscription);
     }
+
+    private const string TheReaderWentAway = "the reader closed the connection";
+
+    private static string CutOff(HttpContext context, string why)
+    {
+        context.Abort();
+
+        return why;
+    }
+
+    private static bool EndedOnTheSessionsSide(SessionSubscription subscription) =>
+        subscription.Reader.Completion.IsFaulted || subscription.Reader.Completion.IsCanceled;
+
+    private static string TheSessionEnded(SessionSubscription subscription) =>
+        $"the session ended ({SessionStopReasonConverter.WireName(subscription.EndedWith)})";
+
+    private static string WhyItEnded(
+        HttpContext context,
+        TunerSessionManager manager,
+        SessionSubscription subscription,
+        CancellationToken streamsDetaching
+    )
+    {
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            return TheReaderWentAway;
+        }
+
+        if (subscription.FellBehind)
+        {
+            return "the driver disconnected it for not taking the stream fast enough";
+        }
+
+        bool stopping = streamsDetaching.IsCancellationRequested || manager.IsDraining;
+
+        if (SaysHowTheSessionEnded(subscription, stopping))
+        {
+            return TheSessionEnded(subscription);
+        }
+
+        if (subscription.IsDisconnected && subscription.EndedWith is SessionStopReason.Unspecified)
+        {
+            return "delivering the stream to it failed";
+        }
+
+        if (stopping)
+        {
+            return "the driver is shutting down";
+        }
+
+        return EndedOnTheSessionsSide(subscription)
+            ? TheSessionEnded(subscription)
+            : "the stream ended and the driver could not vouch that all of it was sent";
+    }
+
+    private static bool SaysHowTheSessionEnded(SessionSubscription subscription, bool stopping) =>
+        subscription.EndedWith switch
+        {
+            SessionStopReason.Unspecified or SessionStopReason.Running => false,
+            SessionStopReason.Requested => !stopping,
+            _ => true,
+        };
 
     private static async Task<bool> EndedCleanlyAsync(
         TunerSession session,

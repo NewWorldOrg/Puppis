@@ -117,8 +117,10 @@ public static class DriverApi
         TimeProvider clock = app.Services.GetRequiredService<TimeProvider>();
         DriverStopRequest stopRequest = app.Services.GetRequiredService<DriverStopRequest>();
 
+        ILogger restarts = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(DriverApi));
+
         RequestDelegate restart = context =>
-            RestartAsync(context, manager, hello, lifetime, clock, stopRequest);
+            RestartAsync(context, manager, hello, lifetime, clock, stopRequest, restarts);
 
         RecordingEraser recordingEraser = app.Services.GetRequiredService<RecordingEraser>();
 
@@ -128,7 +130,9 @@ public static class DriverApi
 
         RequestDelegate eraseStrayFile = context => EraseStrayFileAsync(context, strayFileEraser);
 
-        RequestDelegate events = context => DriverEventStream.Invoke(context, hub);
+        ILogger eventListeners = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(DriverEventStream));
+
+        RequestDelegate events = context => DriverEventStream.Invoke(context, hub, logger: eventListeners);
 
         RequestDelegate storage = context =>
             Write(
@@ -552,7 +556,8 @@ public static class DriverApi
         DriverHello hello,
         IHostApplicationLifetime lifetime,
         TimeProvider clock,
-        DriverStopRequest stopRequest
+        DriverStopRequest stopRequest,
+        ILogger logger
     )
     {
         if (!manager.TryEnterDrainingUnlessRecording(out IReadOnlyList<TunerSession>? recordings))
@@ -583,7 +588,23 @@ public static class DriverApi
         }
         finally
         {
-            stopRequest.Record();
+            StopForTheRestart(lifetime, stopRequest, logger);
+        }
+    }
+
+    private static void StopForTheRestart(
+        IHostApplicationLifetime lifetime,
+        DriverStopRequest stopRequest,
+        ILogger logger
+    )
+    {
+        try
+        {
+            logger.LogInformation("A restart was asked for over the API; the driver stops now.");
+        }
+        finally
+        {
+            stopRequest.Record(DriverStopRequest.RestartOverTheApi);
             lifetime.StopApplication();
         }
     }

@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Puppis.Driver;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Ipc;
+using Puppis.Driver.Logs;
 
 string? configurationPath = DriverStartup.ConfigurationPath();
 
@@ -38,15 +39,15 @@ DriverStartup.Announce(configuration, Console.Out);
 var stopRequest = new DriverStopRequest();
 using PosixSignalRegistration sigterm = PosixSignalRegistration.Create(
     PosixSignal.SIGTERM,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGTERM))
 );
 using PosixSignalRegistration sigint = PosixSignalRegistration.Create(
     PosixSignal.SIGINT,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGINT))
 );
 using PosixSignalRegistration sigquit = PosixSignalRegistration.Create(
     PosixSignal.SIGQUIT,
-    _ => stopRequest.Record()
+    _ => stopRequest.Record(nameof(PosixSignal.SIGQUIT))
 );
 
 DriverHostResult built = DriverHost.Create(
@@ -65,12 +66,16 @@ if (!built.TryGetHost(out IHost? host))
 
 using (host)
 {
+    using ProcessBoundary boundary = ProcessBoundary.Watch(host.Services.GetRequiredService<ILoggerFactory>());
+
     try
     {
         await host.RunAsync();
     }
     catch (Exception error)
     {
+        boundary.HostFailed(error);
+
         return DriverStartup.ReportFailure(error, Console.Error);
     }
 }

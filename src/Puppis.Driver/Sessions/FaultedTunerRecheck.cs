@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Tuning;
 
 namespace Puppis.Driver.Sessions;
@@ -54,7 +55,7 @@ public sealed class FaultedTunerRecheck(
                 : 0;
             Pending entry = new(device, restore, now + Intervals[relapse], relapse) { Tries = relapse };
             entry.Timer = timeProvider.CreateTimer(
-                _ => TryAgain(entry),
+                TimerBoundary.Around(() => TryAgain(entry), failed => TheTryBroke(entry, failed)),
                 null,
                 Intervals[relapse],
                 Timeout.InfiniteTimeSpan
@@ -149,6 +150,7 @@ public sealed class FaultedTunerRecheck(
         }
 
         entry.Timer?.Dispose();
+        entry.Opened = true;
         entry.Restore(deviceId);
     }
 
@@ -168,27 +170,67 @@ public sealed class FaultedTunerRecheck(
 
     private void StillFaulted(Pending entry, Exception error)
     {
-        DateTimeOffset nextTryAt;
+        if (PutOff(entry) is not { } nextTryAt)
+        {
+            return;
+        }
 
+        logger.LogWarning(
+            error,
+            "The faulted device {DeviceId} still could not be opened when it was tried again; it stays faulted and is tried again at {NextTryAt}.",
+            entry.Device.Id,
+            nextTryAt
+        );
+    }
+
+    private void TheTryBroke(Pending entry, Exception error)
+    {
+        if (entry.Opened)
+        {
+            logger.LogError(
+                error,
+                "The faulted device {DeviceId} opened when it was tried again, and handing it back out failed; it is not tried again.",
+                entry.Device.Id
+            );
+
+            return;
+        }
+
+        if (PutOff(entry) is { } nextTryAt)
+        {
+            logger.LogError(
+                error,
+                "Trying the faulted device {DeviceId} again failed before it could be opened; it stays faulted and is tried again at {NextTryAt}.",
+                entry.Device.Id,
+                nextTryAt
+            );
+
+            return;
+        }
+
+        logger.LogError(
+            error,
+            "Trying the faulted device {DeviceId} again failed before it could be opened, and it is no longer waiting to be tried again.",
+            entry.Device.Id
+        );
+    }
+
+    private DateTimeOffset? PutOff(Pending entry)
+    {
         lock (gate)
         {
             if (!StillWaiting(entry))
             {
-                return;
+                return null;
             }
 
             entry.Tries++;
             TimeSpan wait = Intervals[Math.Min(entry.Tries, Intervals.Count - 1)];
-            nextTryAt = entry.NextTryAt = timeProvider.GetUtcNow() + wait;
+            entry.NextTryAt = timeProvider.GetUtcNow() + wait;
             entry.Timer?.Change(wait, Timeout.InfiniteTimeSpan);
-        }
 
-        logger.LogWarning(
-            "The faulted device {DeviceId} still could not be opened when it was tried again ({Reason}); it stays faulted and is tried again at {NextTryAt}.",
-            entry.Device.Id,
-            error.Message,
-            nextTryAt
-        );
+            return entry.NextTryAt;
+        }
     }
 
     private sealed record Restoration(DateTimeOffset At, int Relapse);
@@ -204,6 +246,8 @@ public sealed class FaultedTunerRecheck(
         public DateTimeOffset NextTryAt { get; set; } = nextTryAt;
 
         public int Tries { get; set; }
+
+        public bool Opened { get; set; }
 
         public ITimer? Timer { get; set; }
     }

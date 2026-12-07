@@ -193,14 +193,18 @@ public sealed class TunerHandBackTests : IDisposable
             Configuration("adapter0"),
             factory,
             TimeProvider.System,
-            new ThrowingWhenCuttingOff(),
+            new ThrowingWhenTheEndIsCut(),
             handOverLimit: Deadlock
         );
+        StartSessionRequest pastTheLimit = Request("now", SessionPurpose.SurveyNow, 57) with
+        {
+            EndsAt = DateTimeOffset.UtcNow.AddDays(1),
+        };
 
         Assert.True((await manager.BeginAsync(Request("survey", SessionPurpose.Survey))).TryGetSession(out TunerSession? loser));
         factory.AwaitReading();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.BeginAsync(Request("rec", SessionPurpose.Recording, 57)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.BeginAsync(pastTheLimit));
 
         TunerAllocationView after = Assert.Single(manager.Allocations());
         Assert.Equal(TunerAllocationState.InUse, after.State);
@@ -421,7 +425,7 @@ public sealed class TunerHandBackTests : IDisposable
         }
     }
 
-    private sealed class ThrowingWhenCuttingOff : ILogger<TunerSessionManager>
+    private sealed class ThrowingWhenTheEndIsCut : ILogger<TunerSessionManager>
     {
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
@@ -436,7 +440,7 @@ public sealed class TunerHandBackTests : IDisposable
             Func<TState, Exception?, string> formatter
         )
         {
-            if (formatter(state, exception).Contains("is being cut off", StringComparison.Ordinal))
+            if (formatter(state, exception).Contains("and was cut to", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("the log could not be written");
             }

@@ -100,7 +100,7 @@ public static class DriverStartup
 
     public static int ReportFailure(Exception failure, TextWriter error)
     {
-        error.WriteLine($"The driver stopped: {failure.Message}");
+        error.WriteLine($"The driver stopped: {failure}");
 
         return StoppedEarlyExitCode;
     }

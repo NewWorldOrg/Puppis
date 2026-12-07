@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Events;
 
@@ -15,7 +16,8 @@ public static class DriverEventStream
     public static async Task Invoke(
         HttpContext context,
         DriverEventHub hub,
-        TimeSpan? writePatience = null
+        TimeSpan? writePatience = null,
+        ILogger? logger = null
     )
     {
         if (!hub.TryListen(out DriverEventListener? listener))
@@ -55,7 +57,7 @@ public static class DriverEventStream
                 await context.Response.StartAsync(context.RequestAborted);
                 await context.Response.Body.FlushAsync(context.RequestAborted);
 
-                await RelayAsync(context, listener, patience);
+                await RelayAsync(context, listener, patience, logger);
             }
             catch (Exception error)
                 when (error is OperationCanceledException or ChannelClosedException or IOException)
@@ -63,7 +65,7 @@ public static class DriverEventStream
         }
     }
 
-    private static async Task RelayAsync(HttpContext context, DriverEventListener listener, TimeSpan patience)
+    private static async Task RelayAsync(HttpContext context, DriverEventListener listener, TimeSpan patience, ILogger? logger)
     {
         while (true)
         {
@@ -74,12 +76,29 @@ public static class DriverEventStream
             );
             leash.CancelAfter(patience);
 
-            foreach (string name in names)
+            try
             {
-                await context.Response.WriteAsync($"event: {name}\ndata: {name}\n\n", leash.Token);
+                await SendAsync(context, names, leash.Token);
             }
+            catch (OperationCanceledException) when (leash.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+            {
+                logger?.LogWarning(
+                    "An event listener did not take events within {Patience} and was disconnected.",
+                    patience
+                );
 
-            await context.Response.Body.FlushAsync(leash.Token);
+                return;
+            }
         }
+    }
+
+    private static async Task SendAsync(HttpContext context, IReadOnlyList<string> names, CancellationToken leash)
+    {
+        foreach (string name in names)
+        {
+            await context.Response.WriteAsync($"event: {name}\ndata: {name}\n\n", leash);
+        }
+
+        await context.Response.Body.FlushAsync(leash);
     }
 }

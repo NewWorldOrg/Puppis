@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
+using Puppis.Driver.Logs;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Tuning;
 
@@ -282,7 +283,7 @@ public sealed class TunerPool(
     private readonly Dictionary<string, Entry> entries = Declare(declared, timeProvider.GetUtcNow());
     private readonly Dictionary<SessionId, Entry> bySink = [];
     private readonly Dictionary<SessionId, TunerRefusal> turnedAway = [];
-    private readonly List<string> refusedTransitions = [];
+    private readonly List<(string DeviceId, TunerAllocationState State, TunerAllocationEvent Event)> refusedTransitions = [];
     private readonly Lock gate = new();
     private readonly TimeSpan linger = grace ?? DefaultGrace;
     private ITimer? sweeper;
@@ -1050,8 +1051,10 @@ public sealed class TunerPool(
             return true;
         }
 
-        Close(device);
+        Exception? failed = WhatClosingThrew(device);
+
         LeavePrevious(deviceId, tuner);
+        SayClosingFailed(deviceId, failed);
 
         return false;
     }
@@ -1897,13 +1900,15 @@ public sealed class TunerPool(
         Run(after);
     }
 
-    public void Turn(string deviceId, bool enabled)
+    public bool Turn(string deviceId, bool enabled)
     {
         List<Action> after = [];
+        bool changed;
 
         lock (gate)
         {
             Entry entry = EntryOf(deviceId);
+            bool before = entry.Enabled;
 
             if (enabled)
             {
@@ -1913,9 +1918,13 @@ public sealed class TunerPool(
             {
                 Disable(entry, after);
             }
+
+            changed = entry.Enabled != before;
         }
 
         Run(after);
+
+        return changed;
     }
 
     private void Enable(Entry entry)
@@ -1989,6 +1998,11 @@ public sealed class TunerPool(
 
     private void See(Entry entry, bool present, List<Action> after)
     {
+        if (entry.Present != present)
+        {
+            SayWhetherItIsPluggedIn(entry.DeviceId, present, after);
+        }
+
         entry.Present = present;
 
         if (present && entry.State is TunerAllocationState.Absent)
@@ -2010,6 +2024,21 @@ public sealed class TunerPool(
             entry.HeldBack = null;
             LetGoOf(entry, after);
         }
+    }
+
+    private void SayWhetherItIsPluggedIn(string deviceId, bool present, List<Action> after)
+    {
+        if (present)
+        {
+            after.Add(() => logger?.LogInformation("The tuner {DeviceId} is plugged in again.", deviceId));
+
+            return;
+        }
+
+        after.Add(() => logger?.LogWarning(
+            "The tuner {DeviceId} is not plugged in; it is not handed out until it is seen again.",
+            deviceId
+        ));
     }
 
     private void Clear(Entry entry, List<Action> after)
@@ -2177,13 +2206,22 @@ public sealed class TunerPool(
         }
 
         sweeper ??= timeProvider.CreateTimer(
-            static pool => ((TunerPool)pool!).Sweep(),
+            static pool => ((TunerPool)pool!).SweepOnTheTimer(),
             this,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan
         );
         sweeper.Change(linger + TimeSpan.FromMilliseconds(20), Timeout.InfiniteTimeSpan);
     }
+
+    private void SweepOnTheTimer() =>
+        TimerBoundary.Run(
+            Sweep,
+            failed => logger?.LogError(
+                failed,
+                "A sweep of the tuners nobody is on failed; the steps that could run did, and the next sweep runs once a tuner is left idle again."
+            )
+        );
 
     private void Expire(List<Action> after)
     {
@@ -2245,9 +2283,11 @@ public sealed class TunerPool(
         SomethingStartsOn(entry);
         entry.Quiet = entry.Quiet.IsCompleted ? closed.Task : Task.WhenAll(entry.Quiet, closed.Task);
         entry.Closing++;
+        string deviceId = entry.DeviceId;
+
         after.Add(() =>
         {
-            Close(device);
+            Exception? failed = WhatClosingThrew(device);
 
             lock (gate)
             {
@@ -2255,6 +2295,7 @@ public sealed class TunerPool(
             }
 
             closed.TrySetResult();
+            SayClosingFailed(deviceId, failed);
         });
     }
 
@@ -2269,7 +2310,7 @@ public sealed class TunerPool(
         }
 
         refusals++;
-        refusedTransitions.Add($"The tuner '{entry.DeviceId}' is {entry.State} and cannot take {on}; the change was refused.");
+        refusedTransitions.Add((entry.DeviceId, entry.State, on));
 
         return false;
     }
@@ -2291,7 +2332,7 @@ public sealed class TunerPool(
     {
         Report();
 
-        ExceptionDispatchInfo? first = null;
+        List<Exception> failures = [];
 
         foreach (Action action in after)
         {
@@ -2301,20 +2342,42 @@ public sealed class TunerPool(
             }
             catch (Exception failed)
             {
-                logger?.LogError(failed, "A step after a change to the tuners failed; the steps after it still ran.");
-                first ??= ExceptionDispatchInfo.Capture(failed);
+                failures.Add(failed);
             }
         }
 
         if (rethrow)
         {
-            first?.Throw();
+            ThrowWhatFailed(failures);
+
+            return;
+        }
+
+        foreach (Exception failed in failures)
+        {
+            logger?.LogError(failed, "A step after a change to the tuners failed; the steps after it still ran.");
+        }
+    }
+
+    private static void ThrowWhatFailed(List<Exception> failures)
+    {
+        if (failures.Count is 1)
+        {
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        }
+
+        if (failures.Count > 1)
+        {
+            throw new AggregateException(
+                "More than one step after a change to the tuners failed; every step was still run.",
+                failures
+            );
         }
     }
 
     private void Report()
     {
-        string[] refused;
+        (string DeviceId, TunerAllocationState State, TunerAllocationEvent Event)[] refused;
 
         lock (gate)
         {
@@ -2322,21 +2385,36 @@ public sealed class TunerPool(
             refusedTransitions.Clear();
         }
 
-        foreach (string message in refused)
+        foreach ((string deviceId, TunerAllocationState state, TunerAllocationEvent on) in refused)
         {
-            logger?.LogError("{Refused}", message);
+            logger?.LogError(
+                "The tuner {DeviceId} is {State} and cannot take {Event}; the change was refused.",
+                deviceId,
+                state,
+                on
+            );
         }
     }
 
-    private static void Close(ITunerDevice device)
+    private static Exception? WhatClosingThrew(ITunerDevice device)
     {
         try
         {
             device.Dispose();
+
+            return null;
         }
-        catch (Exception)
+        catch (Exception failed)
         {
-            return;
+            return failed;
+        }
+    }
+
+    private void SayClosingFailed(string deviceId, Exception? failed)
+    {
+        if (failed is not null)
+        {
+            logger?.LogWarning(failed, "Closing the tuner {DeviceId} failed; it is treated as closed.", deviceId);
         }
     }
 }
