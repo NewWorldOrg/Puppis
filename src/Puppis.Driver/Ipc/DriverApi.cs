@@ -128,7 +128,9 @@ public static class DriverApi
 
         RequestDelegate eraseStrayFile = context => EraseStrayFileAsync(context, strayFileEraser);
 
-        RequestDelegate events = context => DriverEventStream.Invoke(context, hub);
+        ILogger eventListeners = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(DriverEventStream));
+
+        RequestDelegate events = context => DriverEventStream.Invoke(context, hub, logger: eventListeners);
 
         RequestDelegate storage = context =>
             Write(

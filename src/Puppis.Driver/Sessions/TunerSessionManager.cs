@@ -2312,7 +2312,15 @@ public sealed class TunerSessionManager(
             return false;
         }
 
-        pool.Turn(deviceId, !disabled);
+        if (pool.Turn(deviceId, !disabled))
+        {
+            logger.LogInformation(
+                "The tuner {DeviceId} was {Change} over the API.",
+                deviceId,
+                disabled ? "disabled" : "enabled"
+            );
+        }
+
         healthChangedAt[deviceId] = timeProvider.GetUtcNow();
 
         events?.Signal(DriverEvents.TunerHealthChanged);

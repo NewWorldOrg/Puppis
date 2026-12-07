@@ -511,6 +511,33 @@ public sealed class SessionLogTests : IDisposable
     }
 
     [Fact]
+    public void ATunerTurnedOffAndOnOverTheApiLeavesOneLineForEachChangeAndNoneWhenNothingChanged()
+    {
+        TunerSessionManager manager = Manager();
+
+        Assert.True(manager.Turn("adapter0", disabled: true));
+        Assert.True(manager.Turn("adapter0", disabled: true));
+        Assert.True(manager.Turn("adapter0", disabled: false));
+        Assert.True(manager.Turn("adapter0", disabled: false));
+
+        IReadOnlyList<CapturedLine> lines = log.Saying("over the API");
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, line => Assert.Equal(LogLevel.Information, line.Level));
+        Assert.All(lines, line => Assert.Equal("adapter0", line.Values["DeviceId"]));
+        Assert.Equal(["disabled", "enabled"], lines.Select(line => line.Values["Change"]));
+    }
+
+    [Fact]
+    public void ATunerThisDriverDoesNotHaveLeavesNoLineWhenItIsTurnedOff()
+    {
+        TunerSessionManager manager = Manager();
+
+        Assert.False(manager.Turn("adapter9", disabled: true));
+
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
     public async Task ShutdownSaysOfEachSessionItStopsThatItWasTheDriverThatAskedItTo()
     {
         TunerSessionManager manager = Manager();
