@@ -69,6 +69,35 @@ public sealed record DriverHostResult
 
 public static class DriverHost
 {
+    public static async Task<int> RunAsync(
+        IHost host,
+        DriverConfiguration configuration,
+        DriverStopRequest stopRequest,
+        TextWriter error
+    )
+    {
+        using (host)
+        {
+            ILoggerFactory loggers = host.Services.GetRequiredService<ILoggerFactory>();
+            using ProcessBoundary boundary = ProcessBoundary.Watch(loggers);
+
+            DriverStartup.Announce(configuration, loggers.CreateLogger(typeof(DriverStartup)));
+
+            try
+            {
+                await host.RunAsync();
+            }
+            catch (Exception failed)
+            {
+                boundary.HostFailed(failed);
+
+                return DriverStartup.ReportFailure(failed, error);
+            }
+        }
+
+        return DriverStartup.ExitCodeFor(stopRequest.WasAsked);
+    }
+
     public static DriverHostResult Create(
         string[] args,
         DriverConfiguration configuration,

@@ -244,6 +244,20 @@ public sealed class BorrowedCardTests
     }
 
     [Fact]
+    public void ALenderThatDoesNotAnswerInTimeIsTheCardNotAnsweringAndCarriesTheTimeout()
+    {
+        var timedOut = new TaskCanceledException("synthetic: the request was cancelled when its time ran out");
+
+        DescramblingException unreachable = Assert.Throws<DescramblingException>(
+            () => BorrowedCard.Open(Loan, new Failing(timedOut))
+        );
+
+        Assert.Equal(DescramblingFailure.LenderUnreachable, unreachable.Failure);
+        Assert.Contains("did not answer within", unreachable.Message, StringComparison.Ordinal);
+        Assert.Same(timedOut, unreachable.InnerException);
+    }
+
+    [Fact]
     public void AConnectionToTheLenderThatBreaksCarriesWhatBrokeIt()
     {
         var broke = new IOException("synthetic: the connection was reset");

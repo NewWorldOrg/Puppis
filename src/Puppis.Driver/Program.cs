@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using Puppis.Driver;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Ipc;
-using Puppis.Driver.Logs;
 
 string? configurationPath = DriverStartup.ConfigurationPath();
 
@@ -74,23 +73,4 @@ if (!built.TryGetHost(out IHost? host))
         : DriverStartup.ReportUnusableSocket(built.Problems, Console.Error);
 }
 
-using (host)
-{
-    ILoggerFactory loggers = host.Services.GetRequiredService<ILoggerFactory>();
-    using ProcessBoundary boundary = ProcessBoundary.Watch(loggers);
-
-    DriverStartup.Announce(configuration, loggers.CreateLogger(typeof(DriverStartup)));
-
-    try
-    {
-        await host.RunAsync();
-    }
-    catch (Exception error)
-    {
-        boundary.HostFailed(error);
-
-        return DriverStartup.ReportFailure(error, Console.Error);
-    }
-}
-
-return DriverStartup.ExitCodeFor(stopRequest.WasAsked);
+return await DriverHost.RunAsync(host, configuration, stopRequest, Console.Error);
