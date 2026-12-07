@@ -404,6 +404,46 @@ public sealed class CapturingLogger<T> : ILogger<T>
             : new Dictionary<string, object?>(StringComparer.Ordinal);
 }
 
+public sealed class RefusingToWrite<T>(string partOfTheMessage) : ILogger<T>
+{
+    private readonly ConcurrentQueue<CapturedLine> entries = new();
+
+    public InvalidOperationException Thrown { get; } = new("the log could not be written");
+
+    public IReadOnlyList<CapturedLine> Entries => [.. entries];
+
+    public IReadOnlyList<CapturedLine> Saying(string partOfTheTemplate) =>
+        [.. entries.Where(entry => entry.Template.Contains(partOfTheTemplate, StringComparison.Ordinal))];
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter
+    )
+    {
+        string message = formatter(state, exception);
+
+        if (message.Contains(partOfTheMessage, StringComparison.Ordinal))
+        {
+            throw Thrown;
+        }
+
+        entries.Enqueue(new CapturedLine(logLevel, message, exception, ValuesOf(state)));
+    }
+
+    private static Dictionary<string, object?> ValuesOf<TState>(TState state) =>
+        state is IEnumerable<KeyValuePair<string, object?>> pairs
+            ? pairs.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+            : new Dictionary<string, object?>(StringComparer.Ordinal);
+}
+
 public sealed class SteppedTimeProvider(DateTimeOffset start) : TimeProvider
 {
     private readonly Lock gate = new();

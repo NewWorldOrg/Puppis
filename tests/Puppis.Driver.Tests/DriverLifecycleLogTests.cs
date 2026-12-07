@@ -1,5 +1,7 @@
 using System.Net;
 
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
@@ -45,8 +47,21 @@ public sealed class DriverLifecycleLogTests : IDisposable
             recordingWriters: new CountingRecordingWriterFactory()
         );
 
-    private DriverLifecycle Lifecycle(TunerSessionManager manager, DriverHello? greeting = null) =>
-        new(manager, new DriverEventHub(), greeting ?? hello, Configuration, stopRequest, log);
+    private DriverLifecycle Lifecycle(
+        TunerSessionManager manager,
+        DriverHello? greeting = null,
+        ILogger<DriverLifecycle>? logger = null
+    ) =>
+        new(manager, new DriverEventHub(), greeting ?? hello, Configuration, stopRequest, logger ?? log);
+
+    private sealed class WritingThrough(ILogger logger) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => logger;
+
+        public void Dispose()
+        {
+        }
+    }
 
     private static void Begin(TunerSessionManager manager, string sessionId, SessionPurpose purpose) =>
         Assert.True(
@@ -130,6 +145,46 @@ public sealed class DriverLifecycleLogTests : IDisposable
         Assert.Equal("its host is stopping without the driver having been asked to", stopping.Values["Why"]);
         Assert.Equal(0, stopping.Values["SessionCount"]);
         Assert.Equal(0, stopping.Values["RecordingCount"]);
+    }
+
+    [Fact]
+    public async Task ADriverThatCouldNotWriteThatItIsStoppingStillStopsItsSessionsAndLetsItsReadersGo()
+    {
+        var picky = new RefusingToWrite<DriverLifecycle>("The driver is stopping");
+        TunerSessionManager manager = Manager();
+        Begin(manager, "s-1", SessionPurpose.Live);
+        TunerSession session = Assert.Single(manager.Sessions);
+        using DriverLifecycle lifecycle = Lifecycle(manager, logger: picky);
+
+        Exception thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => lifecycle.StoppingAsync(CancellationToken.None).WaitAsync(Patience)
+        );
+
+        Assert.Same(picky.Thrown, thrown);
+        await session.Completion.WaitAsync(Patience);
+        Assert.True(lifecycle.StreamsDetaching.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ARestartThatWasAcceptedStillStopsTheDriverWhenItCouldNotBeWrittenDown()
+    {
+        var picky = new RefusingToWrite<DriverLifecycle>("A restart was asked for");
+        await using DriverUnderTest driver = await DriverUnderTest.Start(
+            reshapeServices: services => services.AddSingleton<ILoggerProvider>(new WritingThrough(picky))
+        );
+        using HttpClient client = driver.Client();
+        using var soon = new CancellationTokenSource(Patience);
+
+        await Record.ExceptionAsync(() => client.PostAsync(DriverEndpoints.Restart, null, soon.Token));
+
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => driver.Service<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested,
+                Patience
+            ),
+            "The driver was never told to stop."
+        );
+        Assert.Equal(DriverStopRequest.RestartOverTheApi, driver.Service<DriverStopRequest>().AskedBy);
     }
 
     [Fact]

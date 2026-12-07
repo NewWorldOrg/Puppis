@@ -23,6 +23,18 @@ public sealed class DriverLifecycle(
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            SayItIsStopping();
+        }
+        finally
+        {
+            await DrainAndDetachAsync(cancellationToken);
+        }
+    }
+
+    private void SayItIsStopping()
+    {
         IReadOnlyCollection<TunerSession> running = manager.Sessions;
 
         logger.LogInformation(
@@ -33,7 +45,10 @@ public sealed class DriverLifecycle(
             running.Count,
             running.Count(session => session.Purpose is SessionPurpose.Recording)
         );
+    }
 
+    private async Task DrainAndDetachAsync(CancellationToken cancellationToken)
+    {
         try
         {
             await manager.DrainAsync(cancellationToken);

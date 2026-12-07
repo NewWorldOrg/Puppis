@@ -588,7 +588,22 @@ public static class DriverApi
         }
         finally
         {
+            StopForTheRestart(lifetime, stopRequest, logger);
+        }
+    }
+
+    private static void StopForTheRestart(
+        IHostApplicationLifetime lifetime,
+        DriverStopRequest stopRequest,
+        ILogger logger
+    )
+    {
+        try
+        {
             logger.LogInformation("A restart was asked for over the API; the driver stops now.");
+        }
+        finally
+        {
             stopRequest.Record(DriverStopRequest.RestartOverTheApi);
             lifetime.StopApplication();
         }

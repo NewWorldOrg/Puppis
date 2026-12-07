@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
@@ -47,38 +45,6 @@ public sealed class TunerPoolLogTests
         public void Dispose() => throw Thrown;
     }
 
-    private sealed class RefusingToWrite(string partOfTheMessage) : ILogger
-    {
-        private readonly ConcurrentQueue<CapturedLine> entries = new();
-
-        public InvalidOperationException Thrown { get; } = new("the log could not be written");
-
-        public IReadOnlyList<CapturedLine> Entries => [.. entries];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        )
-        {
-            string message = formatter(state, exception);
-
-            if (message.Contains(partOfTheMessage, StringComparison.Ordinal))
-            {
-                throw Thrown;
-            }
-
-            entries.Enqueue(new CapturedLine(logLevel, message, exception, new Dictionary<string, object?>(StringComparer.Ordinal)));
-        }
-    }
-
     [Fact]
     public void AStepThatFailsAfterAChangeReachesTheCallerAndIsNotAlsoWrittenByThePool()
     {
@@ -95,7 +61,7 @@ public sealed class TunerPoolLogTests
     public void TwoStepsThatFailAfterOneChangeReachTheCallerTogetherOnceEveryStepHasRun()
     {
         var thrown = new InvalidOperationException("the device could not be let go");
-        var picky = new RefusingToWrite("is not plugged in");
+        var picky = new RefusingToWrite<TunerPool>("is not plugged in");
         using var pool = new TunerPool(new ManualTimeProvider(Start), Grace, OneTuner, _ => throw thrown, picky);
 
         AggregateException both = Assert.Throws<AggregateException>(() => pool.Looked("adapter0", false));
@@ -108,7 +74,7 @@ public sealed class TunerPoolLogTests
     [Fact]
     public void AStepThatFailsWhereTheCallerIsNotToldIsWrittenByThePoolWithItsException()
     {
-        var picky = new RefusingToWrite("was chosen for");
+        var picky = new RefusingToWrite<TunerPool>("was chosen for");
         using var pool = new TunerPool(new ManualTimeProvider(Start), Grace, TwoTuners, logger: picky);
 
         PoolGrant grant = pool.Acquire(Wanting("s-1", "adapter0", "adapter1"));
@@ -204,7 +170,7 @@ public sealed class TunerPoolLogTests
     public void ASweepThatFailsOnItsTimerIsWrittenOnceWithItsExceptionAndDoesNotEscapeTheTimer()
     {
         var clock = new SteppedTimeProvider(Start);
-        var picky = new RefusingToWrite("Closing the tuner");
+        var picky = new RefusingToWrite<TunerPool>("Closing the tuner");
         using var pool = new TunerPool(clock, Grace, OneTuner, logger: picky);
         Settle(pool, "s-1", new WillNotClose());
         pool.Leave(SessionId.Parse("s-1"));
@@ -216,5 +182,24 @@ public sealed class TunerPoolLogTests
         Assert.Same(picky.Thrown, line.Exception);
         Assert.Contains("sweep of the tuners nobody is on failed", line.Message, StringComparison.Ordinal);
         Assert.False(pool.IsLingering("adapter0"));
+        Assert.Equal(0, Assert.Single(pool.Snapshot()).Closing);
+    }
+
+    [Fact]
+    public void ATunerWhoseFailedCloseCouldNotBeWrittenDownIsStillCountedAsClosed()
+    {
+        var clock = new ManualTimeProvider(Start);
+        var picky = new RefusingToWrite<TunerPool>("Closing the tuner");
+        using var pool = new TunerPool(clock, Grace, OneTuner, logger: picky);
+        Settle(pool, "s-1", new WillNotClose());
+        pool.Leave(SessionId.Parse("s-1"));
+        clock.Advance(Grace + TimeSpan.FromSeconds(1));
+
+        Assert.Same(picky.Thrown, Assert.Throws<InvalidOperationException>(pool.Sweep));
+
+        TunerAllocationView tuner = Assert.Single(pool.Snapshot());
+        Assert.Equal(0, tuner.Closing);
+        Assert.False(tuner.DeviceOpen);
+        Assert.Equal(PoolVerdict.Granted, pool.Acquire(Wanting("s-2", "adapter0")).Verdict);
     }
 }

@@ -777,6 +777,22 @@ public sealed class TunerSession : IDisposable
 
     private void RecordFault(Exception error)
     {
+        long seen = CountFault(error);
+
+        if (seen is 1 || seen % FaultReportInterval is 0)
+        {
+            logger?.LogWarning(
+                error,
+                "Session {SessionId} on {DeviceId} has met {FaultCount} faults that did not stop it; its measurements are unreliable.",
+                SessionId.Value,
+                DeviceId,
+                seen
+            );
+        }
+    }
+
+    private long CountFault(Exception error)
+    {
         long seen = Interlocked.Increment(ref faultCount);
 
         lock (gate)
@@ -794,16 +810,7 @@ public sealed class TunerSession : IDisposable
             );
         }
 
-        if (seen is 1 || seen % FaultReportInterval is 0)
-        {
-            logger?.LogWarning(
-                error,
-                "Session {SessionId} on {DeviceId} has met {FaultCount} faults that did not stop it; its measurements are unreliable.",
-                SessionId.Value,
-                DeviceId,
-                seen
-            );
-        }
+        return seen;
     }
 
     private void Finish(SessionState outcome, SessionStopReason reason, Exception? cause)
@@ -1055,6 +1062,8 @@ public sealed class TunerSession : IDisposable
             return;
         }
 
+        List<Exception> broke = [];
+
         foreach (Delegate handler in handlers.GetInvocationList())
         {
             try
@@ -1063,8 +1072,19 @@ public sealed class TunerSession : IDisposable
             }
             catch (Exception error)
             {
-                RecordFault(error);
+                CountFault(error);
+                broke.Add(error);
             }
+        }
+
+        foreach (Exception error in broke)
+        {
+            logger?.LogError(
+                error,
+                "Session {SessionId} on {DeviceId} was ending, and a step that follows from it failed; the steps after it still ran.",
+                SessionId.Value,
+                DeviceId
+            );
         }
     }
 

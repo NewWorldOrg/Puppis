@@ -42,13 +42,14 @@ public sealed class SessionLogTests : IDisposable
         ITunerDeviceCheck? check = null,
         TimeSpan? tunerGrace = null,
         int shutdownGraceHours = 6,
-        TimeSpan? hardStopLimit = null
+        TimeSpan? hardStopLimit = null,
+        ILogger<TunerSessionManager>? logger = null
     ) =>
         new(
             Configuration(shutdownGraceHours),
             factory ?? new ScriptedTunerDeviceFactory(),
             clock,
-            log,
+            logger ?? log,
             hardStopLimit: hardStopLimit,
             recordingWriters: writers ?? new CountingRecordingWriterFactory(),
             tunerGrace: tunerGrace,
@@ -100,6 +101,28 @@ public sealed class SessionLogTests : IDisposable
     {
         public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
             throw failure;
+    }
+
+    private sealed class ReadsButWillNotClose(int channel) : ITunerDevice
+    {
+        private readonly FakeTunerDevice inner = new(channel);
+
+        public long Overflows => inner.Overflows;
+
+        public byte[] Read(int count, CancellationToken cancellationToken) => inner.Read(count, cancellationToken);
+
+        public void Dispose()
+        {
+            inner.Dispose();
+
+            throw new IOException("the frontend would not close");
+        }
+    }
+
+    private sealed class OpensWhatWillNotClose : ITunerDeviceFactory
+    {
+        public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
+            new ReadsButWillNotClose(tuning.PhysicalChannel);
     }
 
     private sealed class NothingToCheck : ITunerDeviceCheck
@@ -363,8 +386,7 @@ public sealed class SessionLogTests : IDisposable
         session.Ended += _ => throw thrown;
         await StoppedAsync(session);
 
-        CapturedLine asItHappened = TheLineAbout("faults that did not stop it; its measurements are unreliable", "s-1");
-        Assert.Equal(LogLevel.Warning, asItHappened.Level);
+        CapturedLine asItHappened = TheLineAbout("a step that follows from it failed", "s-1");
         Assert.Same(thrown, asItHappened.Exception);
 
         CapturedLine counted = TheLineAbout("met {FaultCount} faults that did not stop it.", "s-1");
@@ -535,6 +557,78 @@ public sealed class SessionLogTests : IDisposable
         Assert.False(manager.Turn("adapter9", disabled: true));
 
         Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public async Task AStepAfterTheEndOfASessionThatFailsIsWrittenOnceWithItsExceptionEvenWhenTheSessionHadAlreadyMetAFault()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Live);
+        var first = new InvalidOperationException("a listener broke as the session was ending");
+        var second = new InvalidOperationException("the tuner could not be given back");
+
+        session.Ending += _ => throw first;
+        session.Ended += _ => throw second;
+        await StoppedAsync(session);
+
+        CapturedLine line = Assert.Single(log.Entries, entry => ReferenceEquals(entry.Exception, second));
+        Assert.Equal(LogLevel.Error, line.Level);
+        Assert.Equal(
+            "Session {SessionId} on {DeviceId} was ending, and a step that follows from it failed; the steps after it still ran.",
+            line.Template
+        );
+        Assert.Equal("s-1", line.Values["SessionId"]);
+        Assert.Equal("adapter0", line.Values["DeviceId"]);
+        Assert.Single(log.Entries, entry => ReferenceEquals(entry.Exception, first));
+        Assert.Equal(2L, session.FaultCount);
+        Assert.Empty(log.Saying("its measurements are unreliable"));
+    }
+
+    [Fact]
+    public async Task AFailureOfTheTableAsASessionEndsIsWrittenOnceWithItsExceptionEvenWhenTheSessionHadAlreadyMetAFault()
+    {
+        var picky = new RefusingToWrite<TunerSessionManager>("Closing the tuner");
+        TunerSessionManager manager = Manager(new OpensWhatWillNotClose(), tunerGrace: TimeSpan.Zero, logger: picky);
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Live);
+
+        session.Ending += _ => throw new InvalidOperationException("a listener broke as the session was ending");
+        await StoppedAsync(session);
+
+        CapturedLine line = Assert.Single(picky.Entries, entry => ReferenceEquals(entry.Exception, picky.Thrown));
+        Assert.Equal(LogLevel.Error, line.Level);
+        Assert.Contains("a step that follows from it failed", line.Template, StringComparison.Ordinal);
+        Assert.Equal("s-1", line.Values["SessionId"]);
+        Assert.Equal(0, Assert.Single(manager.Allocations()).Closing);
+    }
+
+    [Fact]
+    public async Task AnOpenWhoseFailureCouldNotBeWrittenDownStillRefusesTheRequestAndLetsTheTunerGo()
+    {
+        var picky = new RefusingToWrite<TunerSessionManager>("could not be opened on");
+        TunerSessionManager manager = Manager(new OpensNothing(new IOException("the frontend could not be opened")), logger: picky);
+
+        SessionStart refused = await manager.BeginAsync(Request("s-1", SessionPurpose.Live)).WaitAsync(Deadlock);
+
+        Assert.Equal(SessionRefusal.DeviceUnavailable, refused.Refusal);
+        Assert.NotEqual(TunerAllocationState.Tuning, Assert.Single(manager.Allocations()).State);
+    }
+
+    [Fact]
+    public async Task ShutdownStillStopsEverySessionWhenItCouldNotWriteThatItAskedThemTo()
+    {
+        var picky = new RefusingToWrite<TunerSessionManager>("was asked to stop");
+        TunerSessionManager manager = Manager(logger: picky);
+        TunerSession one = Started(manager, "s-1", SessionPurpose.Live);
+        TunerSession other = Started(manager, "s-2", SessionPurpose.Live);
+
+        Exception thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => manager.StopAsync(CancellationToken.None).WaitAsync(Deadlock)
+        );
+
+        Assert.Same(picky.Thrown, thrown);
+        await Task.WhenAll(one.Completion, other.Completion).WaitAsync(Deadlock);
+        Assert.Equal(SessionStopReason.Requested, one.StopReason);
+        Assert.Equal(SessionStopReason.Requested, other.StopReason);
     }
 
     [Fact]

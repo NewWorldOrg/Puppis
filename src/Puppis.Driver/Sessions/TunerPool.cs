@@ -1051,8 +1051,10 @@ public sealed class TunerPool(
             return true;
         }
 
-        Close(deviceId, device);
+        Exception? failed = WhatClosingThrew(device);
+
         LeavePrevious(deviceId, tuner);
+        SayClosingFailed(deviceId, failed);
 
         return false;
     }
@@ -2285,7 +2287,7 @@ public sealed class TunerPool(
 
         after.Add(() =>
         {
-            Close(deviceId, device);
+            Exception? failed = WhatClosingThrew(device);
 
             lock (gate)
             {
@@ -2293,6 +2295,7 @@ public sealed class TunerPool(
             }
 
             closed.TrySetResult();
+            SayClosingFailed(deviceId, failed);
         });
     }
 
@@ -2393,13 +2396,23 @@ public sealed class TunerPool(
         }
     }
 
-    private void Close(string deviceId, ITunerDevice device)
+    private static Exception? WhatClosingThrew(ITunerDevice device)
     {
         try
         {
             device.Dispose();
+
+            return null;
         }
         catch (Exception failed)
+        {
+            return failed;
+        }
+    }
+
+    private void SayClosingFailed(string deviceId, Exception? failed)
+    {
+        if (failed is not null)
         {
             logger?.LogWarning(failed, "Closing the tuner {DeviceId} failed; it is treated as closed.", deviceId);
         }

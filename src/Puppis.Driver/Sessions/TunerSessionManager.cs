@@ -229,11 +229,7 @@ public sealed class TunerSessionManager(
             .Where(session => session.Purpose is SessionPurpose.Recording)
             .ToArray();
 
-        foreach (TunerSession? session in running.Except(recordings))
-        {
-            SayItWasAskedToStop(session.SessionId, "the driver is stopping");
-            session.Stop();
-        }
+        StopForShutdown([.. running.Except(recordings)]);
 
         Task everyone = Task.WhenAll(running.Select(session => session.Completion));
 
@@ -278,6 +274,24 @@ public sealed class TunerSessionManager(
         }
 
         pool.Dispose();
+    }
+
+    private void StopForShutdown(TunerSession[] stopped)
+    {
+        try
+        {
+            foreach (TunerSession session in stopped)
+            {
+                SayItWasAskedToStop(session.SessionId, "the driver is stopping");
+            }
+        }
+        finally
+        {
+            foreach (TunerSession session in stopped)
+            {
+                session.Stop();
+            }
+        }
     }
 
     private void GiveUpOn(TunerSession[] running)
@@ -767,13 +781,13 @@ public sealed class TunerSessionManager(
                 SessionRefusal.DeviceUnavailable,
                 $"The device '{deviceId}' did not open within {opening}."
             );
+            pool.OpenTookTooLong(ticket, failed);
             logger.LogWarning(
                 "The device {DeviceId} did not open within {Limit} for session {SessionId}; the request is refused.",
                 deviceId,
                 opening,
                 sessionId.Value
             );
-            pool.OpenTookTooLong(ticket, failed);
         }
 
         if (failed is not null)
@@ -915,18 +929,31 @@ public sealed class TunerSessionManager(
         }
         catch (Exception error)
         {
+            TheOpenFailed(ticket, request, error);
+
+            return;
+        }
+
+        Report(() => pool.Opened(ticket, opened), deviceId);
+    }
+
+    private void TheOpenFailed(OpenTicket ticket, StartSessionRequest request, Exception error)
+    {
+        string deviceId = ticket.DeviceId;
+
+        try
+        {
             SayTheOpenFailed(ticket, request, error);
+        }
+        finally
+        {
             Report(() => pool.OpenFailed(
                 ticket,
                 RefusalForTheOpen(deviceId, request, error),
                 error,
                 () => NoteTheFailedOpen(deviceId, request, error)
             ), deviceId);
-
-            return;
         }
-
-        Report(() => pool.Opened(ticket, opened), deviceId);
     }
 
     private void SayTheOpenFailed(OpenTicket ticket, StartSessionRequest request, Exception error)
