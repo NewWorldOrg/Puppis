@@ -113,7 +113,7 @@ public static class SessionStreamHandler
     private static void ReportTheReader(ILogger? logger, TunerSession session, SubscriberKind kind) =>
         logger?.LogInformation(
             "A {Kind} reader attached to the stream of session {SessionId} ({Purpose}) on {DeviceId} {Milliseconds:0.0} ms after the session was created; the head of the stream {Head}.",
-            NameOf(kind),
+            SubscriberKinds.NameOf(kind),
             session.SessionId.Value,
             SessionPurposeConverter.WireName(session.Purpose),
             session.DeviceId,
@@ -122,14 +122,6 @@ public static class SessionStreamHandler
                 ? $"had been handed on {since.TotalMilliseconds:0.0} ms before"
                 : "had not been handed on yet"
         );
-
-    private static string NameOf(SubscriberKind kind) =>
-        kind switch
-        {
-            SubscriberKind.Survey => DriverEndpoints.SurveySubscriber,
-            SubscriberKind.Piggyback => DriverEndpoints.PiggybackSubscriber,
-            _ => DriverEndpoints.ViewerSubscriber,
-        };
 
     private static async Task PumpAsync(
         HttpContext context,

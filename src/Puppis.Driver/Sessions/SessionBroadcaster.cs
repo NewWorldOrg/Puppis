@@ -16,6 +16,20 @@ public enum SubscriberKind
     Recording,
 }
 
+public static class SubscriberKinds
+{
+    public const string Recording = "recording";
+
+    public static string NameOf(SubscriberKind kind) =>
+        kind switch
+        {
+            SubscriberKind.Survey => DriverEndpoints.SurveySubscriber,
+            SubscriberKind.Piggyback => DriverEndpoints.PiggybackSubscriber,
+            SubscriberKind.Recording => Recording,
+            _ => DriverEndpoints.ViewerSubscriber,
+        };
+}
+
 public sealed record ViewerLoss(int Wire, long ChunksDropped, bool StillReading);
 
 public sealed class SessionSubscription
@@ -60,7 +74,8 @@ public sealed class SessionBroadcaster(
     int subscriberLimit = SessionBroadcaster.DefaultSubscriberLimit,
     int recordingCapacity = SessionBroadcaster.DefaultRecordingCapacity,
     TimeSpan? recordingBlockLimit = null,
-    Action<ViewerLoss>? viewerFallingBehind = null
+    Action<ViewerLoss>? viewerFallingBehind = null,
+    Action<SessionSubscription, TimeSpan>? readerCutOff = null
 ) : IDisposable
 {
     public const int DefaultViewerCapacity = 64;
@@ -333,6 +348,7 @@ public sealed class SessionBroadcaster(
                         ? SessionStopReason.RecordingFailed
                         : SessionStopReason.Unspecified
                 );
+                readerCutOff?.Invoke(subscription, limit);
 
                 return;
         }

@@ -141,7 +141,8 @@ public sealed class TunerSession : IDisposable
             recordingBlockLimit: purpose is SessionPurpose.Recording
                 ? TimeSpan.Zero
                 : RecordingBackPressure.WithinTheDemuxWindow(demuxBufferBytes),
-            viewerFallingBehind: NoteViewerLoss
+            viewerFallingBehind: NoteViewerLoss,
+            readerCutOff: NoteTheReaderCutOff
         );
 
         if (watch is not null && device.Quality is { } source)
@@ -746,6 +747,34 @@ public sealed class TunerSession : IDisposable
             loss.Wire
         );
 
+    private void NoteTheReaderCutOff(SessionSubscription reader, TimeSpan limit)
+    {
+        if (reader.Kind is SubscriberKind.Recording)
+        {
+            return;
+        }
+
+        if (limit <= TimeSpan.Zero)
+        {
+            logger?.LogWarning(
+                "Session {SessionId} on {DeviceId} disconnected a {Kind} reader whose buffer filled up; this session does not wait for a reader, so what that reader carried ends here.",
+                SessionId.Value,
+                DeviceId,
+                SubscriberKinds.NameOf(reader.Kind)
+            );
+
+            return;
+        }
+
+        logger?.LogWarning(
+            "Session {SessionId} on {DeviceId} disconnected a {Kind} reader that did not take the stream within {Limit}; what that reader carried ends here.",
+            SessionId.Value,
+            DeviceId,
+            SubscriberKinds.NameOf(reader.Kind),
+            limit
+        );
+    }
+
     private void RecordFault(Exception error)
     {
         long seen = Interlocked.Increment(ref faultCount);
@@ -874,46 +903,125 @@ public sealed class TunerSession : IDisposable
             return;
         }
 
-        if (StopReason is SessionStopReason.DrainCapReached)
+        string purpose = SessionPurposeConverter.WireName(Purpose);
+
+        if (RecordingId is { } recordingId)
         {
-            logger.LogError(
-                FailureCause,
-                "Session {SessionId} on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes and is marked failed.",
-                SessionId.Value,
-                DeviceId,
-                BytesRecorded
-            );
-        }
-        else if (State is SessionState.Failed)
-        {
-            logger.LogError(
-                FailureCause,
-                "Session {SessionId} on {DeviceId} failed after {BytesRecorded} bytes.",
-                SessionId.Value,
-                DeviceId,
-                BytesRecorded
-            );
+            ReportTheOutcomeOfTheRecording(logger, purpose, recordingId);
         }
         else
         {
-            logger.LogInformation(
-                "Session {SessionId} on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes.",
-                SessionId.Value,
-                DeviceId,
-                StopReason,
-                BytesRecorded
-            );
+            ReportTheOutcome(logger, purpose);
         }
 
         if (FaultCount > 0)
         {
             logger.LogWarning(
-                FirstFault,
                 "Session {SessionId} met {FaultCount} faults that did not stop it.",
                 SessionId.Value,
                 FaultCount
             );
         }
+    }
+
+    private void ReportTheOutcome(ILogger log, string purpose)
+    {
+        if (StopReason is SessionStopReason.DrainCapReached)
+        {
+            log.LogError(
+                FailureCause,
+                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes and is marked failed.",
+                SessionId.Value,
+                purpose,
+                DeviceId,
+                BytesRecorded
+            );
+
+            return;
+        }
+
+        if (StopReason is SessionStopReason.Preempted)
+        {
+            log.LogWarning(
+                FailureCause is OperationCanceledException { StackTrace: null } ? null : FailureCause,
+                "Session {SessionId} ({Purpose}) on {DeviceId} gave its tuner up after {BytesRecorded} bytes: {Detail}",
+                SessionId.Value,
+                purpose,
+                DeviceId,
+                BytesRecorded,
+                FailureCause?.Message
+            );
+
+            return;
+        }
+
+        if (State is SessionState.Failed)
+        {
+            log.LogError(
+                FailureCause,
+                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after {BytesRecorded} bytes.",
+                SessionId.Value,
+                purpose,
+                DeviceId,
+                StopReason,
+                BytesRecorded
+            );
+
+            return;
+        }
+
+        log.LogInformation(
+            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes.",
+            SessionId.Value,
+            purpose,
+            DeviceId,
+            StopReason,
+            BytesRecorded
+        );
+    }
+
+    private void ReportTheOutcomeOfTheRecording(ILogger log, string purpose, string recordingId)
+    {
+        if (StopReason is SessionStopReason.DrainCapReached)
+        {
+            log.LogError(
+                FailureCause,
+                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes of the recording {RecordingId} and is marked failed.",
+                SessionId.Value,
+                purpose,
+                DeviceId,
+                BytesRecorded,
+                recordingId
+            );
+
+            return;
+        }
+
+        if (State is SessionState.Failed)
+        {
+            log.LogError(
+                FailureCause,
+                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}.",
+                SessionId.Value,
+                purpose,
+                DeviceId,
+                StopReason,
+                BytesRecorded,
+                recordingId
+            );
+
+            return;
+        }
+
+        log.LogInformation(
+            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}.",
+            SessionId.Value,
+            purpose,
+            DeviceId,
+            StopReason,
+            BytesRecorded,
+            recordingId
+        );
     }
 
     private static SessionStopReason ReasonFor(
