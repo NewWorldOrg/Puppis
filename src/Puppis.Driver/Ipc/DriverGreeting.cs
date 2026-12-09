@@ -31,6 +31,7 @@ public static class DriverGreeting
         DriverCapabilities.CardReaderStatus,
         DriverCapabilities.SessionReplacement,
         DriverCapabilities.Logs,
+        DriverCapabilities.PreviousBootLogs,
         .. SignalQualityMetrics.All.Select(DriverCapabilities.SignalQualityMetric),
         .. SessionPurposes.Capabilities,
     ];
@@ -42,10 +43,15 @@ public static class DriverGreeting
         (typeof(DriverGreeting).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?? string.Empty).Split('+')[0].Trim();
 
-    public static DriverHello ForThisProcess(bool descrambling, string? name = null, DateTimeOffset? startedAt = null) =>
+    public static DriverHello ForThisProcess(
+        bool descrambling,
+        string? name = null,
+        DateTimeOffset? startedAt = null,
+        string? instanceId = null
+    ) =>
         new(
             DriverProtocol.Version,
-            Guid.NewGuid().ToString("N"),
+            instanceId ?? Guid.NewGuid().ToString("N"),
             Unscrambling(descrambling)
         )
         {

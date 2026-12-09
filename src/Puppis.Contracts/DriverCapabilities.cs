@@ -50,6 +50,8 @@ public static class DriverCapabilities
 
     public const string Logs = "logs";
 
+    public const string PreviousBootLogs = "previousBootLogs";
+
     public const string SignalQualityMetricPrefix = "signalQuality.";
 
     public const string SessionPurposePrefix = "sessionPurpose.";

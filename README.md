@@ -44,7 +44,7 @@ docker run -d --privileged \
 | `shutdownGraceHours` | 停止時に録画の終了を待つ上限。既定は 6 時間 |
 | `name` | 画面に表示するこの機械の名前。省略すると「この機械」と表示します |
 | `tuner.measureWhileIdle` | 使われていないチューナーで受信の強さを測るかどうか。既定は `true` |
-| `PUPPIS_DRIVER_STATE`(環境変数) | 受信の記録を残すディレクトリ。省略すると記録はメモリにだけ持ちます |
+| `PUPPIS_DRIVER_STATE`(環境変数) | 受信の記録と、app がまだ読んでいないログの行を残すディレクトリ。省略するとどちらもメモリにだけ持ちます |
 
 `tuner.backend` が `dvb` のときは、`devicePath` に `/dev/dvb/adapter0/frontend0` のように frontend までのパスを書きます。\
 `usb` のときは `/dev/bus/usb/` の下のデバイスノードを書き、`id` は接続したポートから自動で決まります。
@@ -86,6 +86,12 @@ driver は、60 秒以上使われていないチューナーで、記録の無�
 driver はそこに `reception.json` を書きます。\
 指定が無いときと書き込めないときは、driver を止めると記録が消えます。\
 今の記録は、ソケットの `GET /tuners/reception` で見られます。
+
+同じディレクトリの `logs/` に、driver はログの行を起動ごとのファイル `<bootId>.jsonl` へ書くたびに追記します。\
+app が `GET /logs?after=N` で読むと、N までの行は消します。\
+driver が止まったり落ちたりしても、app はまだ読んでいない行を次の起動のあとに `GET /logs?boot=<bootId>&after=N` で読めます。\
+残っている前の起動は `GET /logs` の答えの `previousBoots` に古い順で並びます。\
+ファイルは全部で 5,000 行までで、超えると古い起動の古い行から捨て、捨てた行の数を今の起動の Warning の行に書きます。
 
 ### カードの貸し借り
 

@@ -14,8 +14,18 @@ public static class DriverLogsApi
 
     public const int MostLines = DriverLogBook.Capacity;
 
-    public static Task ShowAsync(HttpContext context, DriverLogBook book, DriverHello hello)
+    public static Task ShowAsync(HttpContext context, DriverLogBook book)
     {
+        if (!TryBoot(context.Request.Query, book.BootId, out string bootId))
+        {
+            return DriverApi.Problem(
+                context,
+                StatusCodes.Status400BadRequest,
+                "badBoot",
+                $"{DriverEndpoints.BootQuery} names one start of the driver, once."
+            );
+        }
+
         if (!TryCount(context.Request.Query, DriverEndpoints.AfterQuery, 0, out long after))
         {
             return DriverApi.Problem(
@@ -41,11 +51,26 @@ public static class DriverLogsApi
             StatusCodes.Status200OK,
             new DriverLogsDto
             {
-                BootId = hello.InstanceId ?? string.Empty,
-                Lines = book.After(after, (int)Math.Min(limit, MostLines)),
+                BootId = bootId,
+                Lines = book.OfBoot(bootId, after, (int)Math.Min(limit, MostLines)),
+                PreviousBoots = book.PreviousBoots,
             },
             DriverJson.Context.DriverLogsDto
         );
+    }
+
+    private static bool TryBoot(IQueryCollection query, string current, out string bootId)
+    {
+        if (!query.TryGetValue(DriverEndpoints.BootQuery, out StringValues values))
+        {
+            bootId = current;
+
+            return true;
+        }
+
+        bootId = values.Count is 1 ? values[0] ?? string.Empty : string.Empty;
+
+        return bootId.Length > 0;
     }
 
     private static bool TryCount(IQueryCollection query, string name, long absent, out long count)

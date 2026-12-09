@@ -178,7 +178,7 @@ public static class DriverApi
 
         DriverLogBook book = app.Services.GetRequiredService<DriverLogBook>();
 
-        RequestDelegate logs = context => DriverLogsApi.ShowAsync(context, book, hello);
+        RequestDelegate logs = context => DriverLogsApi.ShowAsync(context, book);
 
         app.MapGet(DriverEndpoints.Health, health);
         app.MapGet(ReceptionViews.Path, reception);

@@ -155,7 +155,11 @@ public static class DriverHost
         builder.Services.AddSingleton(configuration);
         builder.Services.AddSingleton(stopRequest ?? new DriverStopRequest());
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton(provider => new DriverLogBook(provider.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton(provider => new DriverLogBook(
+            provider.GetRequiredService<TimeProvider>(),
+            Guid.NewGuid().ToString("N"),
+            stateDirectory
+        ));
         DriverLogging.Apply(builder.Logging);
         builder.Services.AddSingleton(provider =>
             Descramblers.For(
@@ -192,7 +196,8 @@ public static class DriverHost
             DriverGreeting.ForThisProcess(
                 provider.GetRequiredService<IDescramblerFactory>().Unscrambles,
                 configuration.Name,
-                provider.GetRequiredService<TimeProvider>().GetUtcNow()
+                provider.GetRequiredService<TimeProvider>().GetUtcNow(),
+                provider.GetRequiredService<DriverLogBook>().BootId
             )
         );
         builder.Services.AddSingleton(provider => new TunerDeviceFactory(
