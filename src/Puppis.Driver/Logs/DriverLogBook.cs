@@ -80,7 +80,6 @@ public sealed class DriverLogBook : IDisposable
         {
             if (keeping)
             {
-                Forget(current, after);
                 Settle();
             }
 
@@ -90,22 +89,22 @@ public sealed class DriverLogBook : IDisposable
 
     public IReadOnlyList<DriverLogLineDto> OfBoot(string bootId, long after, int limit)
     {
-        if (bootId == BootId)
-        {
-            return After(after, limit);
-        }
-
         lock (gate)
         {
-            if (previous.Find(boot => boot.BootId == bootId) is not { } earlier)
+            HeldBoot? named = bootId == BootId ? current : previous.Find(boot => boot.BootId == bootId);
+
+            if (named is null)
             {
                 return [];
             }
 
-            Forget(earlier, after);
-            Settle();
+            if (keeping)
+            {
+                Forget(named, after);
+                Settle();
+            }
 
-            return earlier.After(after, limit);
+            return named.After(after, limit);
         }
     }
 

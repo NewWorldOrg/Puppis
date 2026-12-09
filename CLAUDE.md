@@ -226,10 +226,13 @@ invariant, not every way, and its self-check states what walks past it.
   With a state directory, each line goes to `logs/<bootId>.jsonl` there as it is
   written and is handed to the operating system without an fsync, so a crash
   keeps it and a power cut may not. The files hold what the app has not read, not
-  a history: asking for the lines after N removes N and those before it, a file
-  read to its end is deleted, and every file together holds 5,000 lines at most,
-  the oldest start giving way first and one warning of the current start counting
-  what gave way. Without a state directory the lines stay in memory as before.
+  a history: asking for the lines of a start named by `boot` after N removes N
+  and those before it, a file read to its end is deleted, and every file together
+  holds 5,000 lines at most, the oldest start giving way first and one warning of
+  the current start counting what gave way. A request that names no start removes
+  nothing, because an app that predates `boot` sends an `after` from the start it
+  read last, and that number would remove lines of a start it has not read.
+  Without a state directory the lines stay in memory as before.
 - **A stop the driver was asked for exits 0; anything else exits 70.** Coming
   back is the supervisor's half of the deal, which is why `on-failure` is the one
   restart policy the driver must never be given.

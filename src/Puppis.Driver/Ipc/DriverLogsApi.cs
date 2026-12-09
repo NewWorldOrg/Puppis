@@ -16,7 +16,7 @@ public static class DriverLogsApi
 
     public static Task ShowAsync(HttpContext context, DriverLogBook book)
     {
-        if (!TryBoot(context.Request.Query, book.BootId, out string bootId))
+        if (!TryBoot(context.Request.Query, out string? named))
         {
             return DriverApi.Problem(
                 context,
@@ -51,26 +51,28 @@ public static class DriverLogsApi
             StatusCodes.Status200OK,
             new DriverLogsDto
             {
-                BootId = bootId,
-                Lines = book.OfBoot(bootId, after, (int)Math.Min(limit, MostLines)),
+                BootId = named ?? book.BootId,
+                Lines = named is null
+                    ? book.After(after, (int)Math.Min(limit, MostLines))
+                    : book.OfBoot(named, after, (int)Math.Min(limit, MostLines)),
                 PreviousBoots = book.PreviousBoots,
             },
             DriverJson.Context.DriverLogsDto
         );
     }
 
-    private static bool TryBoot(IQueryCollection query, string current, out string bootId)
+    private static bool TryBoot(IQueryCollection query, out string? bootId)
     {
         if (!query.TryGetValue(DriverEndpoints.BootQuery, out StringValues values))
         {
-            bootId = current;
+            bootId = null;
 
             return true;
         }
 
-        bootId = values.Count is 1 ? values[0] ?? string.Empty : string.Empty;
+        bootId = values.Count is 1 ? values[0] : null;
 
-        return bootId.Length > 0;
+        return bootId is { Length: > 0 };
     }
 
     private static bool TryCount(IQueryCollection query, string name, long absent, out long count)

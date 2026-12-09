@@ -108,25 +108,37 @@ public sealed class DriverLogKeepingTests : IDisposable
     }
 
     [Fact]
-    public void AskingAfterALineTakesItAndTheLinesBeforeItAsSavedAndRemovesThem()
+    public void AskingThisStartByNameAfterALineTakesItAndTheLinesBeforeItAsSavedAndRemovesThem()
+    {
+        (DriverLogBook book, ILogger logger) = Open("boot-a");
+
+        WriteLines(logger, 5);
+
+        Assert.Equal([4L, 5L], book.OfBoot("boot-a", 3, 10).Select(line => line.Seq));
+        Assert.Equal([4L, 5L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
+        Assert.Equal([4L, 5L], book.After(0, 10).Select(line => line.Seq));
+
+        logger.LogInformation("line 6");
+
+        Assert.Empty(book.OfBoot("boot-a", 6, 10));
+        Assert.Empty(LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")));
+
+        logger.LogInformation("line 7");
+
+        Assert.Equal([7L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
+        Assert.Equal([7L], book.OfBoot("boot-a", 6, 10).Select(line => line.Seq));
+    }
+
+    [Fact]
+    public void AskingAfterALineWithoutNamingTheStartRemovesNothing()
     {
         (DriverLogBook book, ILogger logger) = Open("boot-a");
 
         WriteLines(logger, 5);
 
         Assert.Equal([4L, 5L], book.After(3, 10).Select(line => line.Seq));
-        Assert.Equal([4L, 5L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
-        Assert.Equal([4L, 5L], book.After(0, 10).Select(line => line.Seq));
-
-        logger.LogInformation("line 6");
-
-        Assert.Empty(book.After(6, 10));
-        Assert.Empty(LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")));
-
-        logger.LogInformation("line 7");
-
-        Assert.Equal([7L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
-        Assert.Equal([7L], book.After(6, 10).Select(line => line.Seq));
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], book.After(0, 10).Select(line => line.Seq));
     }
 
     [Fact]
@@ -185,12 +197,12 @@ public sealed class DriverLogKeepingTests : IDisposable
     }
 
     [Fact]
-    public void AskingThisStartByItsNameIsAskingWithoutAName()
+    public void AskingThisStartByItsNameAnswersWhatAskingWithoutANameAnswers()
     {
         (DriverLogBook book, ILogger logger) = Open("boot-a");
         WriteLines(logger, 3);
 
-        Assert.Equal([3L], book.OfBoot("boot-a", 2, 10).Select(line => line.Seq));
+        Assert.Equal(book.After(2, 10), book.OfBoot("boot-a", 2, 10));
         Assert.Equal([3L], book.After(0, 10).Select(line => line.Seq));
     }
 
@@ -222,7 +234,7 @@ public sealed class DriverLogKeepingTests : IDisposable
     {
         (DriverLogBook first, ILogger before) = Open("boot-a");
         WriteLines(before, 2);
-        first.After(2, 10);
+        first.OfBoot("boot-a", 2, 10);
         first.Dispose();
 
         (DriverLogBook second, _) = Open("boot-b");
@@ -277,7 +289,7 @@ public sealed class DriverLogKeepingTests : IDisposable
         (DriverLogBook second, ILogger after) = Open("boot-b");
         WriteLines(after, 2010, "after");
 
-        IReadOnlyList<DriverLogLineDto> now = second.After(5, DriverLogBook.Capacity);
+        IReadOnlyList<DriverLogLineDto> now = second.OfBoot("boot-b", 5, DriverLogBook.Capacity);
         DriverLogLineDto warning = Assert.Single(OwnWarnings(now));
 
         Assert.Equal(DriverLogLevel.Warning, warning.Level);

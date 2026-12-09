@@ -88,7 +88,8 @@ driver はそこに `reception.json` を書きます。\
 今の記録は、ソケットの `GET /tuners/reception` で見られます。
 
 同じディレクトリの `logs/` に、driver はログの行を起動ごとのファイル `<bootId>.jsonl` へ書くたびに追記します。\
-app が `GET /logs?after=N` で読むと、N までの行は消します。\
+app が `GET /logs?boot=<bootId>&after=N` で起動を名指して読むと、その起動の N までの行は消します。\
+起動を名指さない `GET /logs?after=N` は答えるだけで、何も消しません。\
 driver が止まったり落ちたりしても、app はまだ読んでいない行を次の起動のあとに `GET /logs?boot=<bootId>&after=N` で読めます。\
 残っている前の起動は `GET /logs` の答えの `previousBoots` に古い順で並びます。\
 ファイルは全部で 5,000 行までで、超えると古い起動の古い行から捨て、捨てた行の数を今の起動の Warning の行に書きます。

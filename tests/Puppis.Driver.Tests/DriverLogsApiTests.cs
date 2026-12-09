@@ -232,6 +232,59 @@ public sealed class DriverLogsApiTests
     }
 
     [Fact]
+    public async Task AnAfterFromTheEarlierStartAskedWithoutNamingAStartLeavesTheNewStartsLines()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+        ILogger logger = Example(driver);
+
+        for (int line = 1; line <= 40; line++)
+        {
+            logger.LogInformation("before the restart {Line}", line);
+        }
+
+        long readBefore;
+        using (HttpClient client = driver.Client())
+        {
+            readBefore = (await LogsOf(client, DriverEndpoints.LogsAfter(0, DriverLogsApi.MostLines))).Lines[^1].Seq;
+        }
+
+        await driver.RestartOnTheSameLedger();
+
+        Example(driver).LogInformation("after the restart");
+
+        using HttpClient again = driver.Client();
+        DriverLogsDto asked = await LogsOf(again, DriverEndpoints.LogsAfter(readBefore, DriverLogsApi.DefaultLimit));
+        DriverLogsDto fromTheStart = await LogsOf(again, DriverEndpoints.LogsAfter(0, DriverLogsApi.MostLines));
+
+        Assert.True(readBefore > 1);
+        Assert.Equal(1, fromTheStart.Lines[0].Seq);
+        Assert.Contains(fromTheStart.Lines, line => line.Message == "after the restart");
+        Assert.Equal(
+            fromTheStart.Lines.Select(line => line.Seq),
+            LinesInTheFileOf(driver, asked.BootId).Select(line => line.Seq)
+        );
+    }
+
+    private static IReadOnlyList<DriverLogLineDto> LinesInTheFileOf(DriverUnderTest driver, string bootId)
+    {
+        using FileStream reading = new(
+            Path.Combine(driver.StateDirectory!, DriverLogBook.FolderName, $"{bootId}.jsonl"),
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete
+        );
+        using StreamReader reader = new(reading);
+        List<DriverLogLineDto> lines = [];
+
+        while (reader.ReadLine() is { } text)
+        {
+            lines.Add(DriverJson.Deserialize(text, DriverJson.Context.DriverLogLineDto)!);
+        }
+
+        return lines;
+    }
+
+    [Fact]
     public async Task AskingAnEarlierStartAfterItsLastLineEndsItAndItIsNoLongerNamed()
     {
         await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
