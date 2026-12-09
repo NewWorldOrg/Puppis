@@ -228,11 +228,17 @@ invariant, not every way, and its self-check states what walks past it.
   keeps it and a power cut may not. The files hold what the app has not read, not
   a history: asking for the lines of a start named by `boot` after N removes N
   and those before it, a file read to its end is deleted, and every file together
-  holds 5,000 lines at most, the oldest start giving way first and one warning of
-  the current start counting what gave way. A request that names no start removes
-  nothing, because an app that predates `boot` sends an `after` from the start it
-  read last, and that number would remove lines of a start it has not read.
-  Without a state directory the lines stay in memory as before.
+  holds 5,000 unread lines at most, the oldest start giving way first and one
+  warning of the current start counting the lines that gave way before anyone was
+  handed them. A file sheds what gave way on a named read, at a stop, or once 500
+  lines of it have. The current start's last 5,000 lines stay in memory for a
+  request that names no start, whatever was read by name. A request that names
+  no start removes nothing, because an app that predates `boot` sends an `after`
+  from the start it read last, and that number would remove lines of a start it
+  has not read.
+  A file that cannot be written or rewritten is deleted with the others, and the
+  unread lines stay in memory. A file left behind that cannot be read is skipped
+  with one warning. Without a state directory the lines stay in memory as before.
 - **A stop the driver was asked for exits 0; anything else exits 70.** Coming
   back is the supervisor's half of the deal, which is why `on-failure` is the one
   restart policy the driver must never be given.

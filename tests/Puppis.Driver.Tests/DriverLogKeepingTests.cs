@@ -116,7 +116,7 @@ public sealed class DriverLogKeepingTests : IDisposable
 
         Assert.Equal([4L, 5L], book.OfBoot("boot-a", 3, 10).Select(line => line.Seq));
         Assert.Equal([4L, 5L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
-        Assert.Equal([4L, 5L], book.After(0, 10).Select(line => line.Seq));
+        Assert.Equal([4L, 5L], book.OfBoot("boot-a", 0, 10).Select(line => line.Seq));
 
         logger.LogInformation("line 6");
 
@@ -139,6 +139,97 @@ public sealed class DriverLogKeepingTests : IDisposable
         Assert.Equal([4L, 5L], book.After(3, 10).Select(line => line.Seq));
         Assert.Equal([1L, 2L, 3L, 4L, 5L], LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
         Assert.Equal([1L, 2L, 3L, 4L, 5L], book.After(0, 10).Select(line => line.Seq));
+    }
+
+    [Fact]
+    public void ANamedReadLeavesTheLastFiveThousandLinesToAReadThatNamesNoStart()
+    {
+        (DriverLogBook book, ILogger logger) = Open("boot-a");
+
+        WriteLines(logger, 150);
+        book.OfBoot("boot-a", 100, 10);
+
+        Assert.Equal(Enumerable.Range(1, 150).Select(seq => (long)seq), book.After(0, 1000).Select(line => line.Seq));
+        Assert.Equal(Enumerable.Range(101, 50).Select(seq => (long)seq), LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Select(line => line.Seq));
+    }
+
+    [Fact]
+    public void AReaderThatNamesNoStartAndKeepsUpIsNotToldThatLinesWereDropped()
+    {
+        (DriverLogBook book, ILogger logger) = Open("boot-a");
+        long seen = 0;
+        List<DriverLogLineDto> warnings = [];
+
+        for (int batch = 0; batch < 70; batch++)
+        {
+            WriteLines(logger, 100);
+
+            IReadOnlyList<DriverLogLineDto> read = book.After(seen, DriverLogBook.Capacity);
+            warnings.AddRange(OwnWarnings(read));
+            seen = read[^1].Seq;
+        }
+
+        Assert.Equal(7000, seen);
+        Assert.Empty(warnings);
+        Assert.InRange(
+            LinesInFile(Path.Combine(LogFolder, "boot-a.jsonl")).Count,
+            1,
+            DriverLogBook.Capacity + DriverLogBook.RewriteAfterDropping
+        );
+    }
+
+    [Fact]
+    public void LinesAnEarlierStartHandedOutBeforeTheyGaveWayAreNotCountedAsDropped()
+    {
+        (DriverLogBook first, ILogger before) = Open("boot-a");
+        WriteLines(before, 3000, "before");
+        first.Dispose();
+
+        (DriverLogBook second, ILogger after) = Open("boot-b");
+        second.OfBoot("boot-a", 0, 100);
+        WriteLines(after, 2010, "after");
+
+        Assert.Empty(OwnWarnings(second.After(0, DriverLogBook.Capacity)));
+    }
+
+    [Fact]
+    public void WhenAFileCannotBeRewrittenTheFilesAreDeletedAndTheLinesStayInMemory()
+    {
+        (DriverLogBook first, ILogger before) = Open("boot-a");
+        WriteLines(before, 3, "before");
+        first.Dispose();
+
+        (DriverLogBook second, ILogger after) = Open("boot-b");
+        WriteLines(after, 5, "after");
+        Directory.CreateDirectory(Path.Combine(LogFolder, "boot-b.jsonl.staged"));
+
+        IReadOnlyList<DriverLogLineDto> read = second.OfBoot("boot-b", 2, 10);
+
+        Assert.False(File.Exists(Path.Combine(LogFolder, "boot-a.jsonl")));
+        Assert.False(File.Exists(Path.Combine(LogFolder, "boot-b.jsonl")));
+        Assert.Equal([3L, 4L, 5L], read.Where(line => line.Category == "Puppis.Driver.Example").Select(line => line.Seq));
+        Assert.Single(OwnWarnings(second.After(0, 10)));
+        Assert.Equal(["before 1", "before 2", "before 3"], second.OfBoot("boot-a", 0, 10).Select(line => line.Message));
+    }
+
+    [Fact]
+    public void AFileLeftBehindThatCannotBeReadIsSkippedWithOneWarningAndTheRestAreKept()
+    {
+        (DriverLogBook first, ILogger before) = Open("boot-a");
+        WriteLines(before, 3, "before");
+        first.Dispose();
+        LeaveAFileBehind("boot-locked", 2, Start.AddHours(1));
+        File.SetUnixFileMode(Path.Combine(LogFolder, "boot-locked.jsonl"), UnixFileMode.None);
+
+        (DriverLogBook second, ILogger after) = Open("boot-b");
+        after.LogInformation("after");
+
+        Assert.Equal(["boot-a"], second.PreviousBoots);
+        DriverLogLineDto warning = Assert.Single(OwnWarnings(second.After(0, 10)));
+        Assert.Contains("boot-locked", warning.Message, StringComparison.Ordinal);
+        Assert.Contains(LinesInFile(Path.Combine(LogFolder, "boot-b.jsonl")), line => line.Message == "after");
+
+        File.SetUnixFileMode(Path.Combine(LogFolder, "boot-locked.jsonl"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     [Fact]
@@ -203,7 +294,7 @@ public sealed class DriverLogKeepingTests : IDisposable
         WriteLines(logger, 3);
 
         Assert.Equal(book.After(2, 10), book.OfBoot("boot-a", 2, 10));
-        Assert.Equal([3L], book.After(0, 10).Select(line => line.Seq));
+        Assert.Equal([3L], book.OfBoot("boot-a", 0, 10).Select(line => line.Seq));
     }
 
     [Fact]
@@ -323,7 +414,7 @@ public sealed class DriverLogKeepingTests : IDisposable
 
         (DriverLogBook second, ILogger after) = Open("boot-b");
         WriteLines(after, 2010, "after");
-        second.After(0, 1);
+        second.OfBoot("boot-b", 0, 1);
 
         int inFiles = Directory
             .EnumerateFiles(LogFolder)

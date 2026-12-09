@@ -38,37 +38,21 @@ public sealed class DriverLogFile : IDisposable
         return file;
     }
 
-    public static IReadOnlyList<(DriverLogFile File, IReadOnlyList<DriverLogLineDto> Lines)> LeftBehind(
-        string folder,
-        string currentBootId
-    )
-    {
-        if (!Directory.Exists(folder))
-        {
-            return [];
-        }
+    public static IReadOnlyList<string> StagedIn(string folder) =>
+        [.. Directory.EnumerateFiles(folder, "*" + StagedExtension)];
 
-        foreach (string staged in Directory.EnumerateFiles(folder, "*" + StagedExtension))
-        {
-            File.Delete(staged);
-        }
+    public static void DeleteStaged(string staged) => File.Delete(staged);
 
-        List<(DriverLogFile File, IReadOnlyList<DriverLogLineDto> Lines)> found = [];
+    public static IReadOnlyList<DriverLogFile> LeftBehind(string folder, string currentBootId) =>
+        [
+            .. Directory
+                .EnumerateFiles(folder, "*" + Extension)
+                .Select(each => (Path: each, BootId: Path.GetFileNameWithoutExtension(each)))
+                .Where(each => each.BootId != currentBootId && WireName.IsUsable(each.BootId))
+                .Select(each => new DriverLogFile(each.Path, each.BootId)),
+        ];
 
-        foreach (string each in Directory.EnumerateFiles(folder, "*" + Extension))
-        {
-            string bootId = Path.GetFileNameWithoutExtension(each);
-
-            if (bootId == currentBootId || !WireName.IsUsable(bootId))
-            {
-                continue;
-            }
-
-            found.Add((new DriverLogFile(each, bootId), Read(each)));
-        }
-
-        return found;
-    }
+    public IReadOnlyList<DriverLogLineDto> ReadLines() => Read(path);
 
     public void Append(DriverLogLineDto line)
     {

@@ -17,11 +17,15 @@ public sealed class DriverLogBook : IDisposable
 
     private readonly Lock gate = new();
     private readonly TimeProvider clock;
-    private readonly HeldBoot current;
-    private readonly List<HeldBoot> previous = [];
+    private readonly DriverLogLineDto[] window = new DriverLogLineDto[Capacity];
+    private readonly List<EarlierBoot> previous = [];
     private readonly bool keeping;
 
+    private DriverLogFile? file;
     private long last;
+    private long kept;
+    private long served;
+    private int stale;
     private long givenWay;
     private bool disposed;
 
@@ -35,11 +39,13 @@ public sealed class DriverLogBook : IDisposable
         this.clock = clock;
         BootId = bootId;
         keeping = stateDirectory is { Length: > 0 };
-        current = new HeldBoot(bootId, null);
 
         if (keeping)
         {
-            OpenFiles(Path.Combine(stateDirectory!, FolderName));
+            lock (gate)
+            {
+                OpenFiles(Path.Combine(stateDirectory!, FolderName));
+            }
         }
     }
 
@@ -80,10 +86,10 @@ public sealed class DriverLogBook : IDisposable
         {
             if (keeping)
             {
-                Settle();
+                Settle(rewriteEverything: false);
             }
 
-            return current.After(after, limit);
+            return Serve(after, limit);
         }
     }
 
@@ -91,20 +97,26 @@ public sealed class DriverLogBook : IDisposable
     {
         lock (gate)
         {
-            HeldBoot? named = bootId == BootId ? current : previous.Find(boot => boot.BootId == bootId);
+            if (bootId == BootId)
+            {
+                if (keeping)
+                {
+                    Acknowledge(after);
+                    Settle(rewriteEverything: true);
+                }
 
-            if (named is null)
+                return Serve(Math.Max(after, kept), limit);
+            }
+
+            if (previous.Find(boot => boot.BootId == bootId) is not { } earlier)
             {
                 return [];
             }
 
-            if (keeping)
-            {
-                Forget(named, after);
-                Settle();
-            }
+            Acknowledge(earlier, after);
+            Settle(rewriteEverything: true);
 
-            return named.After(after, limit);
+            return earlier.Serve(after, limit);
         }
     }
 
@@ -119,14 +131,14 @@ public sealed class DriverLogBook : IDisposable
 
             if (keeping)
             {
-                Settle();
+                Settle(rewriteEverything: true);
             }
 
             disposed = true;
-            current.File?.Dispose();
-            current.File = null;
+            file?.Dispose();
+            file = null;
 
-            foreach (HeldBoot boot in previous)
+            foreach (EarlierBoot boot in previous)
             {
                 boot.File?.Dispose();
                 boot.File = null;
@@ -138,50 +150,108 @@ public sealed class DriverLogBook : IDisposable
     {
         try
         {
-            IReadOnlyList<(DriverLogFile File, IReadOnlyList<DriverLogLineDto> Lines)> left =
-                DriverLogFile.LeftBehind(folder, BootId);
+            file = DriverLogFile.StartAppending(folder, BootId);
+        }
+        catch (Exception failure) when (IsFileFailure(failure))
+        {
+            LetGoOfFiles(failure, folder, deleteThem: false);
 
-            foreach ((DriverLogFile file, IReadOnlyList<DriverLogLineDto> lines) in left
-                .OrderBy(found => found.Lines.Count is 0 ? DateTimeOffset.MaxValue : found.Lines[0].At)
-                .ThenBy(found => found.File.BootId, StringComparer.Ordinal))
+            return;
+        }
+
+        DeleteStaged(folder);
+        TakeLeftBehind(folder);
+        Settle(rewriteEverything: true);
+    }
+
+    private void DeleteStaged(string folder)
+    {
+        IReadOnlyList<string> staged;
+
+        try
+        {
+            staged = DriverLogFile.StagedIn(folder);
+        }
+        catch (Exception failure) when (IsFileFailure(failure))
+        {
+            Warn($"The driver could not look for half-written log files in {folder}, so they are left as they are: {failure.Message}");
+
+            return;
+        }
+
+        foreach (string each in staged)
+        {
+            try
             {
-                Take(new HeldBoot(file.BootId, file), lines);
+                DriverLogFile.DeleteStaged(each);
+            }
+            catch (Exception failure) when (IsFileFailure(failure))
+            {
+                Warn($"The half-written log file {each} could not be deleted, so it is left as it is: {failure.Message}");
+            }
+        }
+    }
+
+    private void TakeLeftBehind(string folder)
+    {
+        IReadOnlyList<DriverLogFile> left;
+
+        try
+        {
+            left = DriverLogFile.LeftBehind(folder, BootId);
+        }
+        catch (Exception failure) when (IsFileFailure(failure))
+        {
+            Warn($"The driver could not look for the log lines earlier starts left in {folder}, so none are handed over: {failure.Message}");
+
+            return;
+        }
+
+        List<EarlierBoot> found = [];
+
+        foreach (DriverLogFile each in left)
+        {
+            if (Opened(each) is { } boot)
+            {
+                found.Add(boot);
+            }
+        }
+
+        foreach (EarlierBoot boot in found
+            .OrderBy(boot => boot.Lines.Peek().At)
+            .ThenBy(boot => boot.BootId, StringComparer.Ordinal))
+        {
+            previous.Add(boot);
+
+            while (Held > Capacity)
+            {
+                GiveWay();
+            }
+        }
+    }
+
+    private EarlierBoot? Opened(DriverLogFile left)
+    {
+        try
+        {
+            IReadOnlyList<DriverLogLineDto> lines = left.ReadLines();
+
+            if (lines.Count > 0)
+            {
+                return new EarlierBoot(left.BootId, left, lines);
             }
 
-            current.File = DriverLogFile.StartAppending(folder, BootId);
+            left.Remove();
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        catch (Exception failure) when (IsFileFailure(failure))
         {
-            LetGoOfFiles(failure, folder);
-
-            return;
+            Warn($"The log lines the start {left.BootId} left could not be read or removed, so they are not handed over: {failure.Message}");
         }
 
-        lock (gate)
-        {
-            Settle();
-        }
+        return null;
     }
 
-    private void Take(HeldBoot boot, IReadOnlyList<DriverLogLineDto> lines)
-    {
-        if (lines.Count is 0)
-        {
-            boot.File?.Remove();
-
-            return;
-        }
-
-        boot.Lines.AddRange(lines);
-        previous.Add(boot);
-
-        while (Held > Capacity)
-        {
-            GiveWay();
-        }
-    }
-
-    private int Held => current.Lines.Count + previous.Sum(boot => boot.Lines.Count);
+    private long Held => last - kept + previous.Sum(boot => boot.Lines.Count);
 
     private void Add(DriverLogLevel level, string category, string message, string? failure, DateTimeOffset at)
     {
@@ -191,10 +261,6 @@ public sealed class DriverLogBook : IDisposable
             {
                 GiveWay();
             }
-        }
-        else if (current.Lines.Count >= Capacity)
-        {
-            current.Lines.RemoveAt(0);
         }
 
         last++;
@@ -208,82 +274,132 @@ public sealed class DriverLogBook : IDisposable
             Exception = failure,
         };
 
-        current.Lines.Add(line);
+        window[Slot(last)] = line;
+
+        if (!keeping)
+        {
+            return;
+        }
+
         Append(line);
-        RewriteWhatGaveWay(force: false);
+        RewriteWhatIsStale(rewriteEverything: false);
+    }
+
+    private IReadOnlyList<DriverLogLineDto> Serve(long after, int limit)
+    {
+        IReadOnlyList<DriverLogLineDto> lines = Window(after, limit);
+
+        if (lines is [.., DriverLogLineDto newest])
+        {
+            served = Math.Max(served, newest.Seq);
+        }
+
+        return lines;
+    }
+
+    private List<DriverLogLineDto> Window(long after, int limit)
+    {
+        long oldest = Math.Max(1, last - Capacity + 1);
+        long first = Math.Max(after + 1, oldest);
+        long count = Math.Min(Math.Max(0, last - first + 1), limit);
+        List<DriverLogLineDto> lines = new((int)count);
+
+        for (long seq = first; seq < first + count; seq++)
+        {
+            lines.Add(window[Slot(seq)]);
+        }
+
+        return lines;
     }
 
     private void GiveWay()
     {
-        HeldBoot oldest = previous.FirstOrDefault() ?? current;
-
-        oldest.Lines.RemoveAt(0);
-        oldest.NoLongerHeld++;
-        givenWay++;
-
-        if (oldest != current && oldest.Lines.Count is 0)
+        if (previous.FirstOrDefault() is { } oldest)
         {
-            End(oldest);
-        }
-    }
+            DriverLogLineDto line = oldest.Lines.Dequeue();
+            oldest.Stale++;
 
-    private void Forget(HeldBoot boot, long after)
-    {
-        int read = boot.Lines.FindIndex(line => line.Seq > after);
-        int count = read < 0 ? boot.Lines.Count : read;
-
-        if (count is 0)
-        {
-            if (boot != current && boot.Lines.Count is 0)
+            if (line.Seq > oldest.Served)
             {
-                End(boot);
+                givenWay++;
+            }
+
+            if (oldest.Lines.Count is 0)
+            {
+                End(oldest);
             }
 
             return;
         }
 
-        boot.Lines.RemoveRange(0, count);
-        boot.NoLongerHeld += count;
+        kept++;
+        stale++;
 
-        if (boot != current && boot.Lines.Count is 0)
+        if (kept > served)
+        {
+            givenWay++;
+        }
+    }
+
+    private void Acknowledge(long after)
+    {
+        long upTo = Math.Min(after, last);
+
+        if (upTo <= kept)
+        {
+            return;
+        }
+
+        stale += (int)(upTo - kept);
+        kept = upTo;
+    }
+
+    private void Acknowledge(EarlierBoot boot, long after)
+    {
+        while (boot.Lines.TryPeek(out DriverLogLineDto? line) && line.Seq <= after)
+        {
+            boot.Lines.Dequeue();
+            boot.Stale++;
+        }
+
+        if (boot.Lines.Count is 0)
         {
             End(boot);
         }
     }
 
-    private void End(HeldBoot boot)
+    private void End(EarlierBoot boot)
     {
         previous.Remove(boot);
-        boot.NoLongerHeld = 0;
+        boot.Stale = 0;
 
-        if (boot.File is null)
+        if (boot.File is not { } ended)
         {
             return;
         }
 
+        boot.File = null;
+
         try
         {
-            boot.File.Remove();
+            ended.Remove();
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        catch (Exception failure) when (IsFileFailure(failure))
         {
-            LetGoOfFiles(failure, null);
+            LetGoOfFiles(failure, null, deleteThem: true);
         }
-
-        boot.File = null;
     }
 
-    private void Settle()
+    private void Settle(bool rewriteEverything)
     {
         if (givenWay > 0 && !disposed)
         {
-            long counted = givenWay;
-
             if (Held >= Capacity)
             {
                 GiveWay();
-                counted = givenWay;
             }
+
+            long counted = givenWay;
 
             givenWay = 0;
             Add(
@@ -295,44 +411,51 @@ public sealed class DriverLogBook : IDisposable
             );
         }
 
-        RewriteWhatGaveWay(force: true);
+        RewriteWhatIsStale(rewriteEverything);
     }
 
-    private void RewriteWhatGaveWay(bool force)
+    private void RewriteWhatIsStale(bool rewriteEverything)
     {
-        if (!keeping)
+        foreach (EarlierBoot boot in previous)
+        {
+            if (boot.File is null || !NeedsRewriting(boot.Stale, rewriteEverything))
+            {
+                continue;
+            }
+
+            if (!Rewrite(boot.File, [.. boot.Lines]))
+            {
+                return;
+            }
+
+            boot.Stale = 0;
+        }
+
+        if (file is null || !NeedsRewriting(stale, rewriteEverything))
         {
             return;
         }
 
-        foreach (HeldBoot boot in previous)
+        if (Rewrite(file, Window(kept, Capacity)))
         {
-            if (!Rewrite(boot, force))
-            {
-                return;
-            }
+            stale = 0;
         }
-
-        Rewrite(current, force);
     }
 
-    private bool Rewrite(HeldBoot boot, bool force)
-    {
-        if (boot.File is null || boot.NoLongerHeld is 0 || (!force && boot.NoLongerHeld < RewriteAfterDropping))
-        {
-            return true;
-        }
+    private static bool NeedsRewriting(int count, bool rewriteEverything) =>
+        count > 0 && (rewriteEverything || count >= RewriteAfterDropping);
 
+    private bool Rewrite(DriverLogFile rewritten, IReadOnlyList<DriverLogLineDto> lines)
+    {
         try
         {
-            boot.File.Rewrite(boot.Lines);
-            boot.NoLongerHeld = 0;
+            rewritten.Rewrite(lines);
 
             return true;
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        catch (Exception failure) when (IsFileFailure(failure))
         {
-            LetGoOfFiles(failure, null);
+            LetGoOfFiles(failure, null, deleteThem: true);
 
             return false;
         }
@@ -340,43 +463,73 @@ public sealed class DriverLogBook : IDisposable
 
     private void Append(DriverLogLineDto line)
     {
-        if (current.File is null || disposed)
+        if (file is null || disposed)
         {
             return;
         }
 
         try
         {
-            current.File.Append(line);
+            file.Append(line);
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        catch (Exception failure) when (IsFileFailure(failure) || failure is ObjectDisposedException)
         {
-            LetGoOfFiles(failure, null);
+            LetGoOfFiles(failure, null, deleteThem: true);
         }
     }
 
-    private void LetGoOfFiles(Exception failure, string? folder)
+    private void LetGoOfFiles(Exception failure, string? folder, bool deleteThem)
     {
-        current.File?.Dispose();
-        current.File = null;
+        List<DriverLogFile> letGo = [.. previous.Select(boot => boot.File).OfType<DriverLogFile>()];
 
-        foreach (HeldBoot boot in previous)
+        if (file is not null)
         {
-            boot.File?.Dispose();
+            letGo.Add(file);
+        }
+
+        file = null;
+
+        foreach (EarlierBoot boot in previous)
+        {
             boot.File = null;
         }
 
-        lock (gate)
+        foreach (DriverLogFile each in letGo)
         {
-            Add(
-                DriverLogLevel.Warning,
-                OwnCategory,
-                $"The driver's log lines cannot be kept in {folder ?? "the state folder"}, so the lines nobody has read yet are held in memory and lost if the driver stops: {failure.Message}",
-                null,
-                clock.GetUtcNow()
-            );
+            LetGo(each, deleteThem);
+        }
+
+        Warn(
+            $"The driver's log lines cannot be kept in {folder ?? "the state folder"}, so the lines nobody has read yet are held in memory and lost if the driver stops: {failure.Message}"
+        );
+    }
+
+    private static void LetGo(DriverLogFile each, bool deleteIt)
+    {
+        try
+        {
+            if (deleteIt)
+            {
+                each.Remove();
+            }
+            else
+            {
+                each.Dispose();
+            }
+        }
+        catch (Exception failure) when (IsFileFailure(failure))
+        {
+            each.Dispose();
         }
     }
+
+    private void Warn(string message) =>
+        Add(DriverLogLevel.Warning, OwnCategory, message, null, clock.GetUtcNow());
+
+    private static bool IsFileFailure(Exception failure) =>
+        failure is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException;
+
+    private static int Slot(long seq) => (int)((seq - 1) % Capacity);
 
     private static DriverLogLevel LevelOf(LogLevel level) =>
         level switch
@@ -388,18 +541,29 @@ public sealed class DriverLogBook : IDisposable
             _ => DriverLogLevel.Unspecified,
         };
 
-    private sealed class HeldBoot(string bootId, DriverLogFile? file)
+    private sealed class EarlierBoot(string bootId, DriverLogFile file, IReadOnlyList<DriverLogLineDto> lines)
     {
         public string BootId { get; } = bootId;
 
-        public List<DriverLogLineDto> Lines { get; } = [];
+        public Queue<DriverLogLineDto> Lines { get; } = new(lines);
 
         public DriverLogFile? File = file;
 
-        public int NoLongerHeld;
+        public int Stale;
 
-        public IReadOnlyList<DriverLogLineDto> After(long after, int limit) =>
-            [.. Lines.Where(line => line.Seq > after).Take(limit)];
+        public long Served;
+
+        public IReadOnlyList<DriverLogLineDto> Serve(long after, int limit)
+        {
+            List<DriverLogLineDto> handed = [.. Lines.Where(line => line.Seq > after).Take(limit)];
+
+            if (handed.Count > 0)
+            {
+                Served = Math.Max(Served, handed[^1].Seq);
+            }
+
+            return handed;
+        }
     }
 }
 
