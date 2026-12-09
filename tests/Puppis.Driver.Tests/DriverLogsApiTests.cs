@@ -181,6 +181,176 @@ public sealed class DriverLogsApiTests
     }
 
     [Fact]
+    public void TheDriverSaysItHandsOutTheLinesOfEarlierStarts()
+    {
+        Assert.Contains(DriverCapabilities.PreviousBootLogs, DriverGreeting.Capabilities);
+    }
+
+    [Fact]
+    public async Task ADriverWithoutAStateFolderNamesNoEarlierStart()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start();
+
+        Example(driver).LogInformation("before the restart");
+        await driver.RestartOnTheSameLedger();
+
+        using HttpClient client = driver.Client();
+        DriverLogsDto logs = await LogsOf(client, DriverEndpoints.Logs);
+
+        Assert.Empty(logs.PreviousBoots);
+    }
+
+    [Fact]
+    public async Task TheLinesWrittenUntilTheDriverStoppedAreReadFromTheNextStart()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+
+        string firstBoot;
+        using (HttpClient client = driver.Client())
+        {
+            firstBoot = (await LogsOf(client, DriverEndpoints.Logs)).BootId;
+        }
+
+        Example(driver).LogInformation("before the stop");
+
+        await driver.RestartOnTheSameLedger();
+
+        using HttpClient again = driver.Client();
+        DriverLogsDto now = await LogsOf(again, DriverEndpoints.Logs);
+
+        Assert.NotEqual(firstBoot, now.BootId);
+        Assert.Equal([firstBoot], now.PreviousBoots);
+
+        DriverLogsDto earlier = await LogsOf(again, DriverEndpoints.LogsOfBoot(firstBoot, 0, DriverLogsApi.MostLines));
+        IReadOnlyList<string> messages = [.. earlier.Lines.Select(line => line.Message)];
+
+        Assert.Equal(firstBoot, earlier.BootId);
+        Assert.Contains("before the stop", messages);
+        Assert.Contains(messages, message => message.StartsWith("The driver is stopping because", StringComparison.Ordinal));
+        Assert.Equal("The driver has stopped.", messages[^1]);
+        Assert.Equal(Enumerable.Range(1, earlier.Lines.Count).Select(seq => (long)seq), earlier.Lines.Select(line => line.Seq));
+    }
+
+    [Fact]
+    public async Task AnAfterFromTheEarlierStartAskedWithoutNamingAStartLeavesTheNewStartsLines()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+        ILogger logger = Example(driver);
+
+        for (int line = 1; line <= 40; line++)
+        {
+            logger.LogInformation("before the restart {Line}", line);
+        }
+
+        long readBefore;
+        using (HttpClient client = driver.Client())
+        {
+            readBefore = (await LogsOf(client, DriverEndpoints.LogsAfter(0, DriverLogsApi.MostLines))).Lines[^1].Seq;
+        }
+
+        await driver.RestartOnTheSameLedger();
+
+        Example(driver).LogInformation("after the restart");
+
+        using HttpClient again = driver.Client();
+        DriverLogsDto asked = await LogsOf(again, DriverEndpoints.LogsAfter(readBefore, DriverLogsApi.DefaultLimit));
+        DriverLogsDto fromTheStart = await LogsOf(again, DriverEndpoints.LogsAfter(0, DriverLogsApi.MostLines));
+
+        Assert.True(readBefore > 1);
+        Assert.Equal(1, fromTheStart.Lines[0].Seq);
+        Assert.Contains(fromTheStart.Lines, line => line.Message == "after the restart");
+        Assert.Equal(
+            fromTheStart.Lines.Select(line => line.Seq),
+            LinesInTheFileOf(driver, asked.BootId).Select(line => line.Seq)
+        );
+    }
+
+    private static IReadOnlyList<DriverLogLineDto> LinesInTheFileOf(DriverUnderTest driver, string bootId)
+    {
+        using FileStream reading = new(
+            Path.Combine(driver.StateDirectory!, DriverLogBook.FolderName, $"{bootId}.jsonl"),
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete
+        );
+        using StreamReader reader = new(reading);
+        List<DriverLogLineDto> lines = [];
+
+        while (reader.ReadLine() is { } text)
+        {
+            lines.Add(DriverJson.Deserialize(text, DriverJson.Context.DriverLogLineDto)!);
+        }
+
+        return lines;
+    }
+
+    [Fact]
+    public async Task AskingAnEarlierStartAfterItsLastLineEndsItAndItIsNoLongerNamed()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+
+        string firstBoot;
+        using (HttpClient client = driver.Client())
+        {
+            firstBoot = (await LogsOf(client, DriverEndpoints.Logs)).BootId;
+        }
+
+        await driver.RestartOnTheSameLedger();
+
+        using HttpClient again = driver.Client();
+        long last = (await LogsOf(again, DriverEndpoints.LogsOfBoot(firstBoot, 0, DriverLogsApi.MostLines))).Lines[^1].Seq;
+
+        DriverLogsDto ended = await LogsOf(again, DriverEndpoints.LogsOfBoot(firstBoot, last, DriverLogsApi.DefaultLimit));
+
+        Assert.Empty(ended.Lines);
+        Assert.Empty(ended.PreviousBoots);
+        Assert.Empty((await LogsOf(again, DriverEndpoints.Logs)).PreviousBoots);
+        Assert.False(File.Exists(Path.Combine(driver.StateDirectory!, DriverLogBook.FolderName, $"{firstBoot}.jsonl")));
+    }
+
+    [Fact]
+    public async Task AStartNobodyKnowsAnswersNoLines()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+        using HttpClient client = driver.Client();
+
+        DriverLogsDto logs = await LogsOf(client, DriverEndpoints.LogsOfBoot("boot-nobody-knows", 0, 10));
+
+        Assert.Equal("boot-nobody-knows", logs.BootId);
+        Assert.Empty(logs.Lines);
+    }
+
+    [Fact]
+    public async Task AskingThisStartByItsNameAnswersAsAskingWithoutAName()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+        using HttpClient client = driver.Client();
+        ILogger logger = Example(driver);
+
+        logger.LogInformation("marker");
+        DriverLogsDto plain = await LogsOf(client, DriverEndpoints.Logs);
+        long marker = plain.Lines.Single(line => line.Message == "marker").Seq;
+        logger.LogInformation("after the marker");
+
+        DriverLogsDto named = await LogsOf(client, DriverEndpoints.LogsOfBoot(plain.BootId, marker, 10));
+
+        Assert.Equal(plain.BootId, named.BootId);
+        Assert.Equal("after the marker", Assert.Single(named.Lines, line => line.Category == "Puppis.Driver.Example").Message);
+    }
+
+    [Fact]
+    public async Task AStartNamedTwiceIsRefused()
+    {
+        await using DriverUnderTest driver = await DriverUnderTest.Start(keepsState: true);
+        using HttpClient client = driver.Client();
+
+        using HttpResponseMessage response = await client.GetAsync($"{DriverEndpoints.Logs}?boot=a&boot=b", Soon());
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("badBoot", (await DriverUnderTest.Read(response, DriverJson.Context.DriverProblem))!.Title);
+    }
+
+    [Fact]
     public async Task RequestsTheDriverAnswersLeaveNoLineBehind()
     {
         await using DriverUnderTest driver = await DriverUnderTest.Start();

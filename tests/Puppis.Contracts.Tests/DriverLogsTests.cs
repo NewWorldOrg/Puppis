@@ -12,6 +12,25 @@ public sealed class DriverLogsTests
         Assert.Equal("after", DriverEndpoints.AfterQuery);
         Assert.Equal("limit", DriverEndpoints.LimitQuery);
         Assert.Equal("logs", DriverCapabilities.Logs);
+        Assert.Equal("boot", DriverEndpoints.BootQuery);
+        Assert.Equal("previousBootLogs", DriverCapabilities.PreviousBootLogs);
+    }
+
+    [Fact]
+    public void AskingForTheLinesOfAnEarlierStartNamesTheStartTheLineAndHowManyToSend()
+    {
+        Assert.Equal("/logs?boot=4f2a9c&after=1041&limit=500", DriverEndpoints.LogsOfBoot("4f2a9c", 1041, 500));
+        Assert.Equal("/logs?boot=4f2a9c&after=0&limit=1", DriverEndpoints.LogsOfBoot("4f2a9c", 0, 1));
+    }
+
+    [Theory]
+    [InlineData("", 0, 500)]
+    [InlineData("../driver", 0, 500)]
+    [InlineData("4f2a9c", -1, 500)]
+    [InlineData("4f2a9c", 0, 0)]
+    public void AnUnusableStartALineBeforeTheFirstOrNoLinesAtAllHasNoPath(string bootId, long after, int limit)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => DriverEndpoints.LogsOfBoot(bootId, after, limit));
     }
 
     [Fact]
@@ -57,6 +76,7 @@ public sealed class DriverLogsTests
         DriverLogsDto logs = new()
         {
             BootId = "4f2a9c",
+            PreviousBoots = ["1a7e30", "2b8f41"],
             Lines =
             [
                 new DriverLogLineDto
@@ -71,7 +91,7 @@ public sealed class DriverLogsTests
         };
 
         Assert.Equal(
-            """{"bootId":"4f2a9c","lines":[{"seq":1042,"at":"2026-08-08T12:04:31.402+00:00","level":"warning","category":"Puppis.Driver.Example","message":"The example tuner did not lock.","exception":null}]}""",
+            """{"bootId":"4f2a9c","lines":[{"seq":1042,"at":"2026-08-08T12:04:31.402+00:00","level":"warning","category":"Puppis.Driver.Example","message":"The example tuner did not lock.","exception":null}],"previousBoots":["1a7e30","2b8f41"]}""",
             DriverJson.Serialize(logs)
         );
     }
@@ -82,6 +102,7 @@ public sealed class DriverLogsTests
         DriverLogsDto logs = new()
         {
             BootId = "4f2a9c",
+            PreviousBoots = ["1a7e30"],
             Lines =
             [
                 new DriverLogLineDto
@@ -100,6 +121,7 @@ public sealed class DriverLogsTests
 
         Assert.NotNull(read);
         Assert.Equal("4f2a9c", read.BootId);
+        Assert.Equal(["1a7e30"], read.PreviousBoots);
         Assert.Equal(logs.Lines, read.Lines);
     }
 
@@ -127,5 +149,18 @@ public sealed class DriverLogsTests
 
         Assert.NotNull(read);
         Assert.Empty(read.Lines);
+    }
+
+    [Fact]
+    public void AnAnswerFromADriverThatKeepsNoEarlierStartsReadsAsNoEarlierStarts()
+    {
+        DriverLogsDto? read = DriverJson.Deserialize(
+            """{"bootId":"4f2a9c","lines":[]}""",
+            DriverJson.Context.DriverLogsDto
+        );
+
+        Assert.NotNull(read);
+        Assert.Empty(read.PreviousBoots);
+        Assert.Empty(new DriverLogsDto { PreviousBoots = null! }.PreviousBoots);
     }
 }

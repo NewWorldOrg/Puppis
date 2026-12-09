@@ -111,10 +111,12 @@ invariant, not every way, and its self-check states what walks past it.
   recording a session is writing, and a file whose size or last write is no longer
   the one it was handed, which it reads again just before it unlinks. A rule lists
   every way the source tree can change what is on disk, file and way together, so
-  one more way in one file is seen; the recording writer and the atomic file
+  one more way in one file is seen; the recording writer, the atomic file
   writer, which puts the ledger beside the configuration and the reception records
-  in the state directory, are the only places that open a file for writing, and
-  the two erasers are the only places that delete under an output root.
+  in the state directory, and the log file, which keeps in the state directory the
+  lines the app has not read yet, are the only places that open a file for
+  writing, and the two erasers are the only places that delete under an output
+  root.
 - **The recording and the count come from the same chunk.** The session's read
   loop hands each chunk to the writer and then to the counter, because a second
   pipeline over the same stream puts its own back pressure on the read the
@@ -220,6 +222,23 @@ invariant, not every way, and its self-check states what walks past it.
   are read from `reception.json` under the directory `PUPPIS_DRIVER_STATE` names;
   a missing or unreadable file, or a directory that cannot be written, leaves them
   in memory and costs one log line.
+- **The log lines the app has not read outlive the process that wrote them.**
+  With a state directory, each line goes to `logs/<bootId>.jsonl` there as it is
+  written and is handed to the operating system without an fsync, so a crash
+  keeps it and a power cut may not. The files hold what the app has not read, not
+  a history: asking for the lines of a start named by `boot` after N removes N
+  and those before it, a file read to its end is deleted, and every file together
+  holds 5,000 unread lines at most, the oldest start giving way first and one
+  warning of the current start counting the lines that gave way before anyone was
+  handed them. A file sheds what gave way on a named read, at a stop, or once 500
+  lines of it have. The current start's last 5,000 lines stay in memory for a
+  request that names no start, whatever was read by name. A request that names
+  no start removes nothing, because an app that predates `boot` sends an `after`
+  from the start it read last, and that number would remove lines of a start it
+  has not read.
+  A file that cannot be written or rewritten is deleted with the others, and the
+  unread lines stay in memory. A file left behind that cannot be read is skipped
+  with one warning. Without a state directory the lines stay in memory as before.
 - **A stop the driver was asked for exits 0; anything else exits 70.** Coming
   back is the supervisor's half of the deal, which is why `on-failure` is the one
   restart policy the driver must never be given.

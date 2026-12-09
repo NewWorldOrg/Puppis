@@ -23,6 +23,11 @@ public sealed class FileSystemRuleTests
         "/Puppis.Driver/Ipc/StorageViews.cs File.Delete",
         "/Puppis.Driver/Ipc/StorageViews.cs FileMode.",
         "/Puppis.Driver/Ipc/UnixFile.cs LibraryImport",
+        "/Puppis.Driver/Logs/DriverLogFile.cs Directory.CreateDirectory",
+        "/Puppis.Driver/Logs/DriverLogFile.cs File.Delete",
+        "/Puppis.Driver/Logs/DriverLogFile.cs File.Move",
+        "/Puppis.Driver/Logs/DriverLogFile.cs FileMode.",
+        "/Puppis.Driver/Logs/DriverLogFile.cs newFileStream",
         "/Puppis.Driver/Reception/ReceptionStore.cs .Replace(",
         "/Puppis.Driver/Recording/RecordingEraser.cs File.Delete",
         "/Puppis.Driver/Recording/RecordingWriter.cs .Replace(",
@@ -52,11 +57,12 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
-    public void TheOnlyFilesOpenedForWritingAreTheRecordingAndTheLedgerBesideTheConfiguration()
+    public void TheOnlyFilesOpenedForWritingAreTheRecordingTheLedgerBesideTheConfigurationAndTheLinesNobodyHasRead()
     {
         Assert.Equal(
             [
                 "/Puppis.Driver/Configuration/AtomicFile.cs newFileStream",
+                "/Puppis.Driver/Logs/DriverLogFile.cs newFileStream",
                 "/Puppis.Driver/Recording/RecordingWriter.cs newFileStream",
             ],
             Inventory.Where(entry => entry.EndsWith("newFileStream", StringComparison.Ordinal)).ToArray());

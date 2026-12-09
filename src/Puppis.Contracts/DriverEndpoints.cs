@@ -40,6 +40,8 @@ public static class DriverEndpoints
 
     public const string LimitQuery = "limit";
 
+    public const string BootQuery = "boot";
+
     public const string SubscriberQuery = "as";
 
     public const string OutputRootQuery = "root";
@@ -80,6 +82,25 @@ public static class DriverEndpoints
         return string.Create(
             CultureInfo.InvariantCulture,
             $"{Logs}?{AfterQuery}={after}&{LimitQuery}={limit}"
+        );
+    }
+
+    public static string LogsOfBoot(string bootId, long after, int limit)
+    {
+        if (!WireName.IsUsable(bootId))
+        {
+            throw new ArgumentException(
+                $"A start of the driver is named by {WireName.Description}; there is no path for '{bootId}'.",
+                nameof(bootId)
+            );
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(after);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{Logs}?{BootQuery}={bootId}&{AfterQuery}={after}&{LimitQuery}={limit}"
         );
     }
 

@@ -21,14 +21,18 @@ public sealed class DriverUnderTest : IAsyncDisposable
         IHost host,
         string root,
         DriverConfiguration configuration,
-        string configurationPath
+        string configurationPath,
+        string? stateDirectory
     )
     {
         this.host = host;
         this.root = root;
         Configuration = configuration;
         ConfigurationPath = configurationPath;
+        StateDirectory = stateDirectory;
     }
+
+    public string? StateDirectory { get; }
 
     public DriverConfiguration Configuration { get; }
 
@@ -54,7 +58,12 @@ public sealed class DriverUnderTest : IAsyncDisposable
 
         Assert.NotNull(saved);
 
-        DriverHostResult built = DriverHost.Create([], saved, configurationPath: ConfigurationPath);
+        DriverHostResult built = DriverHost.Create(
+            [],
+            saved,
+            configurationPath: ConfigurationPath,
+            stateDirectory: StateDirectory
+        );
 
         Assert.True(built.TryGetHost(out IHost? restarted), string.Join(" ", built.Problems));
 
@@ -99,26 +108,29 @@ public sealed class DriverUnderTest : IAsyncDisposable
     public static async Task<DriverUnderTest> Start(
         string[]? args = null,
         Action<IServiceCollection>? reshapeServices = null,
-        Func<DriverConfiguration, DriverConfiguration>? reshape = null
+        Func<DriverConfiguration, DriverConfiguration>? reshape = null,
+        bool keepsState = false
     )
     {
         ClearTheInheritedUrls();
 
         string root = NewRoot();
+        string? stateDirectory = keepsState ? Directory.CreateDirectory(Path.Combine(root, "state")).FullName : null;
         DriverConfiguration configuration = (reshape ?? (given => given))(ConfigurationIn(root));
         string configurationPath = LedgerIn(root, configuration);
         DriverHostResult built = DriverHost.Create(
             args ?? [],
             configuration,
             reshapeServices,
-            configurationPath
+            configurationPath,
+            stateDirectory: stateDirectory
         );
 
         Assert.True(built.TryGetHost(out IHost? host), string.Join(" ", built.Problems));
 
         await host.StartAsync();
 
-        return new DriverUnderTest(host, root, configuration, configurationPath);
+        return new DriverUnderTest(host, root, configuration, configurationPath, stateDirectory);
     }
 
     public static void ClearTheInheritedUrls()

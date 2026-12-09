@@ -35,11 +35,19 @@ public sealed record DriverLogsDto
 {
     private readonly IReadOnlyList<DriverLogLineDto> lines = [];
 
+    private readonly IReadOnlyList<string> previousBoots = [];
+
     public string BootId { get; init; } = string.Empty;
 
     public IReadOnlyList<DriverLogLineDto> Lines
     {
         get => lines;
         init => lines = value ?? [];
+    }
+
+    public IReadOnlyList<string> PreviousBoots
+    {
+        get => previousBoots;
+        init => previousBoots = value ?? [];
     }
 }
