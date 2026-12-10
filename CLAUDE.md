@@ -203,9 +203,9 @@ invariant, not every way, and its self-check states what walks past it.
   channel is not taken up again. A request that would ride a session, or take
   its seat, and finds it not reading the tuner, with nothing having refused it,
   is decided again rather than refused, at most `RidesDecidedAgain` times, and
-  without that tuner when its wait ran out. Every wait after that ends when the
-  first ride's wait would have, so the seat costs the recorder no more than it
-  did.
+  only while the first ride's wait has time left. Every wait after that ends
+  when the first ride's wait would have, so the seat costs the recorder no more
+  than it did, and a request whose time has run out is refused as before.
 - **A use that never held the lock is written down only while another tuner had
   read its lock on that channel within the last two sampling intervals.**
   Otherwise the station may be off the air, and the result is thrown away rather

@@ -418,12 +418,11 @@ public sealed class TunerSessionManager(
             var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId, seatBy);
             SessionStart start = await ServeAsync(request, grant, claim, directory, now, cancellationToken);
 
-            if (claim.FellThrough is { } fallen && MayDecideAgain(request, fallen, decidedAgain))
+            if (claim.FellThrough is { } fallen && decidedAgain < RidesDecidedAgain && !fallen.TimeRanOut)
             {
                 decidedAgain++;
                 cancellationToken.ThrowIfCancellationRequested();
                 seatBy = fallen.SeatBy;
-                asking = fallen.TimeRanOut ? asking with { LeftOut = [.. asking.LeftOut, claim.DeviceId] } : asking;
                 SayTheRideFellThrough(request.SessionId, grant, decidedAgain, fallen);
                 grant = pool.Acquire(asking);
 
@@ -466,18 +465,14 @@ public sealed class TunerSessionManager(
         return another;
     }
 
-    private static bool MayDecideAgain(StartSessionRequest request, FallenRide fallen, int decidedAgain) =>
-        decidedAgain < RidesDecidedAgain && !(fallen.TimeRanOut && request.DeviceId is not null);
-
     private void SayTheRideFellThrough(SessionId sessionId, PoolGrant grant, int decidedAgain, FallenRide fallen) =>
         logger.LogInformation(
-            "Session {SessionId} would have read the device {DeviceId} through {Host}, which is not reading it, so the request is decided again ({Count} of {Limit}) {Without} and waits no later than {SeatBy:O}.",
+            "Session {SessionId} would have read the device {DeviceId} through {Host}, which is not reading it, so the request is decided again ({Count} of {Limit}) and waits no later than {SeatBy:O}.",
             sessionId.Value,
             grant.DeviceId,
             SeatHolder(grant).Value,
             decidedAgain,
             RidesDecidedAgain,
-            fallen.TimeRanOut ? "without that device" : "with that device still among the candidates",
             fallen.SeatBy
         );
 
