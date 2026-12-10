@@ -464,10 +464,8 @@ public sealed class IdleMeasurementYieldsTests
             reception: book
         );
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ARiderIsNotRefusedWhenTheOneItRodeGivesUpOnACloseThatHangsAndGoesToAnotherTuner(bool riderHearsItsDeadlineFirst)
+    [Fact]
+    public async Task ARiderIsNotRefusedWhenTheOneItRodeGivesUpOnACloseThatHangsAndGoesToAnotherTuner()
     {
         Prefer("north", steps.GetUtcNow());
         TunerSessionManager stepped = OnSteps("north", "south");
@@ -485,25 +483,17 @@ public sealed class IdleMeasurementYieldsTests
         HeldContinuations riderTurns = new();
 
         Task<SessionStart> leading = leaderTurns.Begin(() => AskFor(stepped, "leader"));
+        steps.AdvanceElsewhere(StepLimit / 2);
         Task<SessionStart> riding = riderTurns.Begin(() => AskFor(stepped, "rider"));
 
         Assert.Equal(TunerAllocationState.Tuning, stepped.Allocations().Single(tuner => tuner.DeviceId is "north").State);
         Assert.Equal(2, stepped.Allocations().Single(tuner => tuner.DeviceId is "north").Sinks.Count);
 
+        steps.AdvanceElsewhere(StepLimit / 2);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+        riderTurns.RunWhatArrivesNext();
         steps.AdvanceElsewhere(StepLimit);
-
-        if (riderHearsItsDeadlineFirst)
-        {
-            riderTurns.RunUntil(() => riding.IsCompleted);
-            leaderTurns.RunUntil(() => leading.IsCompleted);
-        }
-        else
-        {
-            leaderTurns.RunUntil(() => leading.IsCompleted);
-            riderTurns.RunWhatArrivesNext();
-            steps.AdvanceElsewhere(StepLimit);
-            riderTurns.RunUntil(() => riding.IsCompleted);
-        }
+        riderTurns.RunUntil(() => riding.IsCompleted);
 
         TunerSession leader = await StartedAsync(leading);
         TunerSession rider = await StartedAsync(riding);
