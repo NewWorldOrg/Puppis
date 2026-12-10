@@ -408,6 +408,74 @@ public sealed class RiderWhoseHostLeftTests
         await StopAsync(recorder);
     }
 
+    [Fact]
+    public async Task ARiderLeftToOpenTheTunerByAHostThatMovedWaitsNoLongerInAllThanItsFirstRideWouldHave()
+    {
+        Prefer("north");
+        TunerSessionManager manager = Manager("north", "south");
+        TunerSession before = await ACloseThatHangsOnAsync(manager, "north");
+        HeldContinuations leaderTurns = new();
+        HeldContinuations riderTurns = new();
+
+        Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
+        clock.AdvanceElsewhere(HandOver / 2);
+        Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
+
+        clock.AdvanceElsewhere(HandOver / 2);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+        TunerSession leader = await StartedAsync(leading);
+        riderTurns.RunWhatArrivesNext();
+
+        Assert.Equal("south", leader.DeviceId);
+        Assert.Equal(SessionId.Parse("rider"), On(manager, "north").Holder);
+
+        clock.AdvanceElsewhere(HandOver / 2);
+        riderTurns.RunUntil(() => riding.IsCompleted);
+
+        TunerSession rider = await StartedAsync(riding);
+
+        Assert.Same(leader, rider.RidesOn);
+        Assert.Equal(Start + HandOver + HandOver / 2, clock.GetUtcNow());
+
+        await StopAsync(rider, leader);
+        await LetTheCloseEndAsync(before);
+    }
+
+    [Fact]
+    public async Task ARecordingLeftToOpenTheTunerByTheOneItTookTheSeatFromWaitsNoLongerInAllThanItsFirstSeatWouldHave()
+    {
+        Prefer("north");
+        TunerSessionManager manager = Manager("north", "south");
+        TunerSession before = await ACloseThatHangsOnAsync(manager, "north");
+        HeldContinuations leaderTurns = new();
+        HeldContinuations recorderTurns = new();
+
+        Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
+        clock.AdvanceElsewhere(HandOver / 2);
+        Task<SessionStart> recording = recorderTurns.Begin(() => manager.BeginAsync(Recording("recorder")));
+
+        Assert.Equal(SessionId.Parse("recorder"), On(manager, "north").Holder);
+
+        clock.AdvanceElsewhere(HandOver / 2);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+        TunerSession leader = await StartedAsync(leading);
+        recorderTurns.RunWhatArrivesNext();
+
+        Assert.Equal("south", leader.DeviceId);
+        Assert.False(recording.IsCompleted);
+
+        clock.AdvanceElsewhere(HandOver / 2);
+        recorderTurns.RunUntil(() => recording.IsCompleted);
+
+        TunerSession recorder = await StartedAsync(recording);
+
+        Assert.Equal("south", recorder.DeviceId);
+        Assert.Equal(Start + HandOver + HandOver / 2, clock.GetUtcNow());
+
+        await StopAsync(leader, recorder);
+        await LetTheCloseEndAsync(before);
+    }
+
     private static StartSessionRequest Recording(string sessionId) =>
         new()
         {

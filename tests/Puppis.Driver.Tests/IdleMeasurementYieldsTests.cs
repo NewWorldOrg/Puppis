@@ -492,7 +492,7 @@ public sealed class IdleMeasurementYieldsTests
         steps.AdvanceElsewhere(StepLimit / 2);
         leaderTurns.RunUntil(() => leading.IsCompleted);
         riderTurns.RunWhatArrivesNext();
-        steps.AdvanceElsewhere(StepLimit);
+        steps.AdvanceElsewhere(StepLimit / 2);
         riderTurns.RunUntil(() => riding.IsCompleted);
 
         TunerSession leader = await StartedAsync(leading);
