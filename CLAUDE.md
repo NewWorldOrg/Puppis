@@ -200,9 +200,12 @@ invariant, not every way, and its self-check states what walks past it.
   and starts its tables, keys and held head afresh. A retune that fails at the
   device closes the tuner and opens it afresh; a PT3 does so on any failure. A
   new channel that does not lock is refused as an open would be, and the old
-  channel is not taken up again. A request that would ride a session which is
-  not reading the tuner by the time the ride begins, with nothing having refused
-  it, is decided again rather than refused, at most `RidesDecidedAgain` times.
+  channel is not taken up again. A request that would ride a session, or take
+  its seat, and finds it not reading the tuner, with nothing having refused it,
+  is decided again rather than refused, at most `RidesDecidedAgain` times, and
+  without that tuner when its wait ran out. Every wait after that ends when the
+  first ride's wait would have, so the seat costs the recorder no more than it
+  did.
 - **A use that never held the lock is written down only while another tuner had
   read its lock on that channel within the last two sampling intervals.**
   Otherwise the station may be off the air, and the result is thrown away rather

@@ -411,17 +411,20 @@ public sealed class TunerSessionManager(
         PoolGrant grant = pool.Acquire(asking);
         bool movedOn = false;
         int decidedAgain = 0;
+        DateTimeOffset? seatBy = null;
 
         while (grant.IsGranted)
         {
-            var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId);
+            var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId, seatBy);
             SessionStart start = await ServeAsync(request, grant, claim, directory, now, cancellationToken);
 
-            if (claim.RideFellThrough && decidedAgain < RidesDecidedAgain)
+            if (claim.FellThrough is { } fallen && MayDecideAgain(request, fallen, decidedAgain))
             {
                 decidedAgain++;
                 cancellationToken.ThrowIfCancellationRequested();
-                SayTheRideFellThrough(request.SessionId, grant, decidedAgain);
+                seatBy = fallen.SeatBy;
+                asking = fallen.TimeRanOut ? asking with { LeftOut = [.. asking.LeftOut, claim.DeviceId] } : asking;
+                SayTheRideFellThrough(request.SessionId, grant, decidedAgain, fallen);
                 grant = pool.Acquire(asking);
 
                 continue;
@@ -433,7 +436,7 @@ public sealed class TunerSessionManager(
             }
 
             movedOn = true;
-            asking = asking with { LeftOut = [claim.DeviceId] };
+            asking = asking with { LeftOut = [.. asking.LeftOut, claim.DeviceId] };
             grant = MoveOn(request, asking, claim.DeviceId, stuck, start);
         }
 
@@ -463,15 +466,38 @@ public sealed class TunerSessionManager(
         return another;
     }
 
-    private void SayTheRideFellThrough(SessionId sessionId, PoolGrant grant, int decidedAgain) =>
+    private static bool MayDecideAgain(StartSessionRequest request, FallenRide fallen, int decidedAgain) =>
+        decidedAgain < RidesDecidedAgain && !(fallen.TimeRanOut && request.DeviceId is not null);
+
+    private void SayTheRideFellThrough(SessionId sessionId, PoolGrant grant, int decidedAgain, FallenRide fallen) =>
         logger.LogInformation(
-            "Session {SessionId} would have ridden on the device {DeviceId} through {Host}, which is not reading it, so the request is decided again ({Count} of {Limit}).",
+            "Session {SessionId} would have read the device {DeviceId} through {Host}, which is not reading it, so the request is decided again ({Count} of {Limit}) {Without} and waits no later than {SeatBy:O}.",
             sessionId.Value,
             grant.DeviceId,
-            grant.Holder.Value,
+            SeatHolder(grant).Value,
             decidedAgain,
-            RidesDecidedAgain
+            RidesDecidedAgain,
+            fallen.TimeRanOut ? "without that device" : "with that device still among the candidates",
+            fallen.SeatBy
         );
+
+    private static SessionId SeatHolder(PoolGrant grant) =>
+        grant.Verdict is PoolVerdict.Swapped ? grant.Outgoing : grant.Holder;
+
+    private sealed record FallenRide(DateTimeOffset SeatBy, bool TimeRanOut);
+
+    private DateTimeOffset SeatByFor(TunerClaim claim, string deviceId) =>
+        claim.SeatBy ?? timeProvider.GetUtcNow() + PatienceOfARiderOn(deviceId);
+
+    private TimeSpan LeftUntil(DateTimeOffset by)
+    {
+        TimeSpan left = by - timeProvider.GetUtcNow();
+
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
+    private FallenRide FallenAgainst(DateTimeOffset seatBy) =>
+        new(seatBy, timeProvider.GetUtcNow() >= seatBy);
 
     private async Task<SessionId?> StopTheReplacedAsync(StartSessionRequest request, CancellationToken cancellationToken)
     {
@@ -536,7 +562,7 @@ public sealed class TunerSessionManager(
         }
     }
 
-    private sealed class TunerClaim(TunerPool pool, string deviceId, SessionId sessionId)
+    private sealed class TunerClaim(TunerPool pool, string deviceId, SessionId sessionId, DateTimeOffset? seatBy = null)
     {
         private int reported;
 
@@ -552,12 +578,14 @@ public sealed class TunerSessionManager(
 
         public TunerClearance? GaveUpOn { get; private set; }
 
-        public bool RideFellThrough { get; private set; }
+        public DateTimeOffset? SeatBy => seatBy;
 
-        public void FallThrough()
+        public FallenRide? FellThrough { get; private set; }
+
+        public void FallThrough(FallenRide fallen)
         {
             Leave();
-            RideFellThrough = true;
+            FellThrough = fallen;
         }
 
         public void GiveUpOn(TunerClearance clearance, TunerRefusal why)
@@ -770,7 +798,7 @@ public sealed class TunerSessionManager(
         }
 
         TimeSpan limit = LimitOf(clearance);
-        TimeSpan left = limit - (timeProvider.GetUtcNow() - clearance.Since);
+        TimeSpan left = Earlier(limit - (timeProvider.GetUtcNow() - clearance.Since), claim.SeatBy);
         long waitingSince = timeProvider.GetTimestamp();
         bool cleared;
 
@@ -880,6 +908,9 @@ public sealed class TunerSessionManager(
                 $"The device '{deviceId}' was asked for '{sessionId}', and the open on it that everyone had left did not land within {limit}.",
             _ => $"The device '{deviceId}' was asked for '{sessionId}', and what was on it did not let go within {limit}.",
         };
+
+    private TimeSpan Earlier(TimeSpan left, DateTimeOffset? seatBy) =>
+        seatBy is { } by && LeftUntil(by) < left ? LeftUntil(by) : left;
 
     private TimeSpan LimitOf(TunerClearance clearance) =>
         clearance.Awaits is ClearanceKind.AMeasurement ? measurementStop : handOver;
@@ -1128,9 +1159,10 @@ public sealed class TunerSessionManager(
         CancellationToken cancellationToken
     )
     {
+        DateTimeOffset seatBy = SeatByFor(claim, grant.DeviceId);
         TunerReadiness readiness = await pool.AwaitReadyAsync(
             grant.DeviceId,
-            PatienceOfARiderOn(grant.DeviceId),
+            LeftUntil(seatBy),
             request.SessionId,
             cancellationToken
         );
@@ -1149,7 +1181,7 @@ public sealed class TunerSessionManager(
 
         if (!readiness.Ready || !sessions.TryGetValue(grant.Holder, out TunerSession? host))
         {
-            claim.FallThrough();
+            claim.FallThrough(FallenAgainst(seatBy));
 
             return SessionStart.Refused(
                 SessionRefusal.DeviceUnavailable,
@@ -1203,9 +1235,10 @@ public sealed class TunerSessionManager(
         CancellationToken cancellationToken
     )
     {
+        DateTimeOffset seatBy = SeatByFor(claim, grant.DeviceId);
         TunerReadiness readiness = await pool.AwaitReadyAsync(
             grant.DeviceId,
-            PatienceOfARiderOn(grant.DeviceId),
+            LeftUntil(seatBy),
             request.SessionId,
             cancellationToken
         );
@@ -1224,7 +1257,7 @@ public sealed class TunerSessionManager(
 
         if (!readiness.Ready || !sessions.TryGetValue(grant.Outgoing, out TunerSession? outgoing))
         {
-            claim.Leave();
+            claim.FallThrough(FallenAgainst(seatBy));
 
             return SessionStart.Refused(
                 SessionRefusal.DeviceUnavailable,
