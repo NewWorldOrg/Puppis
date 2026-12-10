@@ -73,6 +73,31 @@ public sealed class HeldContinuations : SynchronizationContext
         }
     }
 
+    public void RunUntilSet(ManualResetEventSlim reached)
+    {
+        DateTime deadline = DateTime.UtcNow + Deadlock;
+
+        while (!reached.IsSet)
+        {
+            if (RunOne())
+            {
+                continue;
+            }
+
+            TimeSpan left = deadline - DateTime.UtcNow;
+            int woken = left > TimeSpan.Zero
+                ? WaitHandle.WaitAny([arrived.AvailableWaitHandle, reached.WaitHandle], left)
+                : WaitHandle.WaitTimeout;
+
+            Assert.True(woken != WaitHandle.WaitTimeout, "Nothing more arrived for this work to go on with.");
+
+            if (woken is 0)
+            {
+                arrived.Wait(0);
+            }
+        }
+    }
+
     private bool RunOne()
     {
         (SendOrPostCallback Callback, object? State) next;

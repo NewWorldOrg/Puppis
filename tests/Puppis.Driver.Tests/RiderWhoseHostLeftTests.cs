@@ -317,7 +317,7 @@ public sealed class RiderWhoseHostLeftTests
         await StopAsync(await StartedAsync(leading));
         (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) otherOpen = HoldTheNextOpen();
         Task<SessionStart> another = otherTurns.Begin(() => manager.BeginAsync(Asking("other")));
-        otherTurns.RunUntil(() => otherOpen.Reached.IsSet);
+        otherTurns.RunUntilSet(otherOpen.Reached);
 
         riderTurns.RunWhatArrivesNext();
 
@@ -360,7 +360,7 @@ public sealed class RiderWhoseHostLeftTests
             held = HoldTheNextOpen();
             string next = $"host-{round}";
             hosting = hostTurns.Begin(() => manager.BeginAsync(Asking(next)));
-            hostTurns.RunUntil(() => held.Reached.IsSet);
+            hostTurns.RunUntilSet(held.Reached);
 
             riderTurns.RunWhatArrivesNext();
         }
