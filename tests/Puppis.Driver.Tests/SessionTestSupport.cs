@@ -14,10 +14,70 @@ namespace Puppis.Driver.Tests;
 public sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
 {
     private long ticks = start.UtcTicks;
+    private int waiting;
 
     public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref ticks), TimeSpan.Zero);
 
+    public int Waiting => Volatile.Read(ref waiting);
+
     public void Advance(TimeSpan by) => Interlocked.Add(ref ticks, by.Ticks);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var counted = new CountedTimer(this);
+
+        counted.Wraps(base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan));
+        counted.Change(dueTime, period);
+
+        return counted;
+    }
+
+    private sealed class CountedTimer(ManualTimeProvider clock) : ITimer
+    {
+        private readonly Lock gate = new();
+
+        private ITimer? inner;
+        private bool armed;
+
+        public void Wraps(ITimer timer) => inner = timer;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (gate)
+            {
+                Arm(dueTime != Timeout.InfiniteTimeSpan);
+
+                return inner!.Change(dueTime, period);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                Arm(false);
+                inner!.Dispose();
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+
+            return ValueTask.CompletedTask;
+        }
+
+        private void Arm(bool now)
+        {
+            if (armed == now)
+            {
+                return;
+            }
+
+            armed = now;
+            Interlocked.Add(ref clock.waiting, now ? 1 : -1);
+        }
+    }
 }
 
 public sealed class ScriptedTunerDevice(
@@ -376,6 +436,8 @@ public sealed record CapturedLine(
 
 public sealed class CapturingLogger<T> : ILogger<T>
 {
+    private TaskCompletionSource written = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private readonly ConcurrentQueue<CapturedLine> entries = new();
 
     public IReadOnlyCollection<string> Lines => [.. entries.Select(entry => $"{entry.Level} {entry.Message}")];
@@ -396,7 +458,13 @@ public sealed class CapturingLogger<T> : ILogger<T>
         TState state,
         Exception? exception,
         Func<TState, Exception?, string> formatter
-    ) => entries.Enqueue(new CapturedLine(logLevel, formatter(state, exception), exception, ValuesOf(state)));
+    )
+    {
+        entries.Enqueue(new CapturedLine(logLevel, formatter(state, exception), exception, ValuesOf(state)));
+        Interlocked.Exchange(ref written, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+    }
+
+    public Task NextLine => Volatile.Read(ref written).Task;
 
     private static Dictionary<string, object?> ValuesOf<TState>(TState state) =>
         state is IEnumerable<KeyValuePair<string, object?>> pairs

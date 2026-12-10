@@ -338,7 +338,7 @@ public sealed class IdleReceptionMeasurerTests
         IdleReceptionMeasurer measurer = Measurer();
         clock.Advance(Rested);
         TunerSession receiving = await StartedAsync(manager.BeginAsync(Live("viewer", Here, "north")));
-        await WaitUntilAsync(() => receiving.Quality?.HasLock is true);
+        await Task.Run(() => Assert.True(SpinWait.SpinUntil(() => receiving.Quality?.HasLock is true, Deadlock)));
 
         Assert.Equal(new IdleMeasurement("south", Here, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
         Assert.Equal(new ReceptionStanding(1, 0, null, clock.GetUtcNow()), book.StandingOf("south", On(Here)));
@@ -693,10 +693,9 @@ public sealed class IdleReceptionMeasurerTests
         await Task.Run(() => Assert.True(opening.Wait(Deadlock)));
 
         Task stopping = measurer.StopAsync(CancellationToken.None);
-        await Task.Delay(50);
 
+        Assert.True(SpinWait.SpinUntil(() => hardware.LastStopping.IsCancellationRequested, Deadlock));
         Assert.False(stopping.IsCompleted);
-        Assert.True(hardware.LastStopping.IsCancellationRequested);
 
         release.Set();
         await stopping.WaitAsync(Deadlock);
@@ -911,7 +910,7 @@ public sealed class IdleReceptionMeasurerTests
 
         await measurer.StartAsync(CancellationToken.None);
         timers.Advance(Rested);
-        await WaitUntilAsync(() => measurer.Finished is 1);
+        await WaitUntilAsync(() => measurer.Finished is 1 && log.Entries.Any(entry => entry.Level is LogLevel.Error));
 
         for (int look = 0; look < 6; look++)
         {
@@ -1079,14 +1078,23 @@ public sealed class IdleReceptionMeasurerTests
         Assert.Empty(log.Saying("could be read again"));
     }
 
-    private static async Task WaitUntilAsync(Func<bool> met)
+    private async Task WaitUntilAsync(Func<bool> met)
     {
         DateTime giveUp = DateTime.UtcNow + Deadlock;
 
-        while (!met())
+        while (true)
         {
-            Assert.True(DateTime.UtcNow < giveUp, "What the test waited for never happened.");
-            await Task.Delay(5);
+            Task written = log.NextLine;
+
+            if (met())
+            {
+                return;
+            }
+
+            TimeSpan left = giveUp - DateTime.UtcNow;
+
+            Assert.True(left > TimeSpan.Zero, "What the test waited for never happened.");
+            Assert.Same(written, await Task.WhenAny(written, Task.Delay(left)));
         }
     }
 
