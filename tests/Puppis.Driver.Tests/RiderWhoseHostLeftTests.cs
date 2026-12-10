@@ -25,8 +25,6 @@ public sealed class RiderWhoseHostLeftTests
     private readonly CapturingLogger<TunerSessionManager> log = new();
     private readonly ManualResetEventSlim closing = new(false);
     private readonly ManualResetEventSlim closeMayEnd = new(false);
-    private readonly ManualResetEventSlim creating = new(false);
-    private readonly ManualResetEventSlim createMayEnd = new(false);
 
     private static DriverConfiguration Configured(params string[] devices) =>
         new(
@@ -46,7 +44,8 @@ public sealed class RiderWhoseHostLeftTests
             tunerGrace: TimeSpan.Zero,
             handOverLimit: HandOver,
             deviceCheck: hardware,
-            reception: book
+            reception: book,
+            recordingWriters: new CountingRecordingWriterFactory()
         );
 
     private static StartSessionRequest Asking(string sessionId, int channel = Wanted, string? deviceId = null) =>
@@ -114,20 +113,25 @@ public sealed class RiderWhoseHostLeftTests
         await before.Completion.WaitAsync(Deadlock);
     }
 
-    private void HoldTheNextOpen()
+    private (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) HoldTheNextOpen()
     {
+        var reached = new ManualResetEventSlim(false);
+        var mayEnd = new ManualResetEventSlim(false);
+
         hardware.WhileCreating = _ =>
         {
             hardware.WhileCreating = null;
-            creating.Set();
-            createMayEnd.Wait(Deadlock);
+            reached.Set();
+            mayEnd.Wait(Deadlock);
         };
+
+        return (reached, mayEnd);
     }
 
-    private async Task LetTheOpenEndAsync()
+    private static async Task LetTheOpenEndAsync((ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) held)
     {
-        await Task.Run(() => Assert.True(creating.Wait(Deadlock)));
-        createMayEnd.Set();
+        await Task.Run(() => Assert.True(held.Reached.Wait(Deadlock)));
+        held.MayEnd.Set();
     }
 
     private TunerAllocationView On(TunerSessionManager manager, string deviceId) =>
@@ -151,14 +155,14 @@ public sealed class RiderWhoseHostLeftTests
         TunerSessionManager manager = Manager("north");
         HeldContinuations leaderTurns = new();
         HeldContinuations riderTurns = new();
-        HoldTheNextOpen();
+        (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) held = HoldTheNextOpen();
 
         Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
         Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
 
         Assert.Equal(2, On(manager, "north").Sinks.Count);
 
-        await LetTheOpenEndAsync();
+        await LetTheOpenEndAsync(held);
         leaderTurns.RunUntil(() => leading.IsCompleted);
         TunerSession leader = await StartedAsync(leading);
         await StopAsync(leader);
@@ -175,7 +179,7 @@ public sealed class RiderWhoseHostLeftTests
     }
 
     [Fact]
-    public async Task TwoRidersWhoseWaitsEndBeforeTheirHostMovesBothRideItOnTheTunerItMovedTo()
+    public async Task TwoRidersWhoseWaitsEndBeforeTheirHostMovesAllEndOnOneOpenOfAnotherTuner()
     {
         Prefer("north");
         TunerSessionManager manager = Manager("north", "south");
@@ -191,34 +195,25 @@ public sealed class RiderWhoseHostLeftTests
         Assert.Equal(3, On(manager, "north").Sinks.Count);
 
         clock.AdvanceElsewhere(HandOver);
-        firstTurns.RunWhatIsHeld();
-        secondTurns.RunWhatIsHeld();
-
-        Assert.False(first.IsCompleted);
-        Assert.False(second.IsCompleted);
-
-        leaderTurns.RunUntil(() => leading.IsCompleted);
-        firstTurns.RunWhatArrivesNext();
-        secondTurns.RunWhatArrivesNext();
-        clock.AdvanceElsewhere(HandOver);
         firstTurns.RunUntil(() => first.IsCompleted);
-        secondTurns.RunWhatIsHeld();
-        clock.AdvanceElsewhere(HandOver);
         secondTurns.RunUntil(() => second.IsCompleted);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
 
-        TunerSession leader = await StartedAsync(leading);
         TunerSession firstRider = await StartedAsync(first);
         TunerSession secondRider = await StartedAsync(second);
+        TunerSession leader = await StartedAsync(leading);
 
-        Assert.Equal("south", leader.DeviceId);
-        Assert.Same(leader, firstRider.RidesOn);
-        Assert.Same(leader, secondRider.RidesOn);
+        Assert.Equal("south", firstRider.DeviceId);
+        Assert.Null(firstRider.RidesOn);
+        Assert.Same(firstRider, secondRider.RidesOn);
+        Assert.Same(firstRider, leader.RidesOn);
         Assert.Equal(1, hardware.Happened.Count(what => what is "opened south 33"));
         Assert.Empty(hardware.Overlaps);
         Assert.Equal(1, TimesDecidedAgain("first"));
         Assert.Equal(1, TimesDecidedAgain("second"));
+        Assert.Equal(Start + HandOver, clock.GetUtcNow());
 
-        await StopAsync(secondRider, firstRider, leader);
+        await StopAsync(secondRider, leader, firstRider);
         await LetTheCloseEndAsync(before);
     }
 
@@ -236,21 +231,14 @@ public sealed class RiderWhoseHostLeftTests
         Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
 
         clock.AdvanceElsewhere(HandOver);
-        riderTurns.RunWhatIsHeld();
+        riderTurns.RunUntil(() => riding.IsCompleted);
         leaderTurns.RunUntil(() => leading.IsCompleted);
 
+        SessionStart riderRefused = await RefusedAsync(riding);
         SessionStart leaderRefused = await RefusedAsync(leading);
 
-        Assert.Equal(SessionRefusal.NoDeviceFree, leaderRefused.Refusal);
-        Assert.False(riding.IsCompleted);
-
-        riderTurns.RunWhatArrivesNext();
-        clock.AdvanceElsewhere(HandOver);
-        riderTurns.RunUntil(() => riding.IsCompleted);
-
-        SessionStart riderRefused = await RefusedAsync(riding);
-
         Assert.Equal(SessionRefusal.NoDeviceFree, riderRefused.Refusal);
+        Assert.Equal(SessionRefusal.NoDeviceFree, leaderRefused.Refusal);
         Assert.Equal(1, TimesDecidedAgain("rider"));
         Assert.Empty(On(manager, "north").Sinks);
         Assert.Equal([SessionId.Parse("other")], On(manager, "south").Sinks);
@@ -296,12 +284,12 @@ public sealed class RiderWhoseHostLeftTests
         TunerSessionManager manager = Manager("north");
         HeldContinuations leaderTurns = new();
         HeldContinuations riderTurns = new();
-        HoldTheNextOpen();
+        (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) held = HoldTheNextOpen();
 
         Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
         Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
 
-        await LetTheOpenEndAsync();
+        await LetTheOpenEndAsync(held);
         leaderTurns.RunUntil(() => leading.IsCompleted);
         await StopAsync(await StartedAsync(leading));
         TunerSession other = await StartedAsync(manager.BeginAsync(Asking("other", Elsewhere)));
@@ -317,33 +305,117 @@ public sealed class RiderWhoseHostLeftTests
     }
 
     [Fact]
-    public async Task ARiderIsDecidedAgainOnlySoManyTimesBeforeItIsRefused()
+    public async Task ARiderDecidedAgainWaitsNoLongerInAllThanItsFirstRideWouldHave()
     {
         TunerSessionManager manager = Manager("north");
         HeldContinuations leaderTurns = new();
         HeldContinuations riderTurns = new();
-        HoldTheNextOpen();
+        HeldContinuations otherTurns = new();
+        (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) leaderOpen = HoldTheNextOpen();
 
         Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
         Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
 
-        for (int round = 0; round <= TunerSessionManager.RidesDecidedAgain; round++)
-        {
-            Assert.False(riding.IsCompleted, $"The rider was answered after {round} rounds.");
+        await LetTheOpenEndAsync(leaderOpen);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+        clock.AdvanceElsewhere(HandOver / 2);
+        await StopAsync(await StartedAsync(leading));
+        (ManualResetEventSlim Reached, ManualResetEventSlim MayEnd) otherOpen = HoldTheNextOpen();
+        Task<SessionStart> another = otherTurns.Begin(() => manager.BeginAsync(Asking("other")));
+        otherTurns.RunUntil(() => otherOpen.Reached.IsSet);
 
-            clock.AdvanceElsewhere(HandOver);
-            riderTurns.RunWhatIsHeld();
-        }
+        riderTurns.RunWhatArrivesNext();
+
+        Assert.False(riding.IsCompleted);
+        Assert.Equal(1, TimesDecidedAgain("rider"));
+        Assert.Contains(SessionId.Parse("rider"), On(manager, "north").Sinks);
+
+        clock.AdvanceElsewhere(HandOver / 2);
+        riderTurns.RunWhatIsHeld();
+
+        Assert.True(riding.IsCompleted, $"The rider was still waiting at {clock.GetUtcNow():O}, the end of the wait its first ride was allowed.");
+        Assert.Equal(SessionRefusal.NoDeviceFree, (await RefusedAsync(riding)).Refusal);
+        Assert.Equal(Start + HandOver, clock.GetUtcNow());
+
+        await LetTheOpenEndAsync(otherOpen);
+        otherTurns.RunUntil(() => another.IsCompleted);
+        await StopAsync(await StartedAsync(another));
+    }
+
+    [Fact]
+    public async Task ARiderIsDecidedAgainOnlySoManyTimesBeforeItIsRefused()
+    {
+        TunerSessionManager manager = Manager("north", "south", "east");
+        using var opensMayEnd = new ManualResetEventSlim(false);
+        hardware.WhileCreating = _ => opensMayEnd.Wait(Deadlock);
+        HeldContinuations hostTurns = new();
+        HeldContinuations riderTurns = new();
+        string[] tuners = ["north", "south", "east"];
+
+        Task<SessionStart>[] hosts = [.. tuners.Select(tuner => hostTurns.Begin(() => manager.BeginAsync(Asking($"{tuner}-host", Wanted, tuner))))];
+        Task<SessionStart> riding = riderTurns.Begin(() => manager.BeginAsync(Asking("rider")));
+
+        clock.AdvanceElsewhere(HandOver);
+        riderTurns.RunUntil(() => riding.IsCompleted);
 
         SessionStart refused = await RefusedAsync(riding);
 
         Assert.Equal(SessionRefusal.DeviceUnavailable, refused.Refusal);
-        Assert.Contains("'leader' that 'rider' would have ridden on the device 'north' is not reading it", refused.Detail, StringComparison.Ordinal);
+        Assert.Contains("'east-host' that 'rider' would have ridden on the device 'east' is not reading it", refused.Detail, StringComparison.Ordinal);
         Assert.Equal(TunerSessionManager.RidesDecidedAgain, TimesDecidedAgain("rider"));
-        Assert.Equal([SessionId.Parse("leader")], On(manager, "north").Sinks);
+        Assert.All(tuners, tuner => Assert.DoesNotContain(SessionId.Parse("rider"), On(manager, tuner).Sinks));
 
-        await LetTheOpenEndAsync();
-        leaderTurns.RunUntil(() => leading.IsCompleted);
-        await StopAsync(await StartedAsync(leading));
+        hardware.WhileCreating = null;
+        opensMayEnd.Set();
+        hostTurns.RunUntil(() => hosts.All(host => host.IsCompleted));
+
+        foreach (Task<SessionStart> host in hosts)
+        {
+            await StopAsync(await StartedAsync(host));
+        }
     }
+
+    [Fact]
+    public async Task ARecordingWhoseWaitToTakeTheSeatEndsBeforeTheOneItTakesItFromMovesTakesAnotherTunerRatherThanBeingRefused()
+    {
+        Prefer("north");
+        TunerSessionManager manager = Manager("north", "south");
+        TunerSession before = await ACloseThatHangsOnAsync(manager, "north");
+        HeldContinuations leaderTurns = new();
+        HeldContinuations recorderTurns = new();
+
+        Task<SessionStart> leading = leaderTurns.Begin(() => manager.BeginAsync(Asking("leader")));
+        Task<SessionStart> recording = recorderTurns.Begin(() => manager.BeginAsync(Recording("recorder")));
+
+        Assert.Equal(SessionId.Parse("recorder"), On(manager, "north").Holder);
+        Assert.Equal(2, On(manager, "north").Sinks.Count);
+
+        clock.AdvanceElsewhere(HandOver);
+        recorderTurns.RunUntil(() => recording.IsCompleted);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+
+        TunerSession recorder = await StartedAsync(recording);
+        TunerSession leader = await StartedAsync(leading);
+
+        Assert.Equal("south", recorder.DeviceId);
+        Assert.Null(recorder.RidesOn);
+        Assert.Same(recorder, leader.RidesOn);
+        Assert.Equal(1, hardware.Happened.Count(what => what is "opened south 33"));
+        Assert.Empty(hardware.Overlaps);
+        Assert.Equal(1, TimesDecidedAgain("recorder"));
+
+        await StopAsync(leader, recorder);
+        await LetTheCloseEndAsync(before);
+    }
+
+    private static StartSessionRequest Recording(string sessionId) =>
+        new()
+        {
+            SessionId = SessionId.Parse(sessionId),
+            Purpose = SessionPurpose.Recording,
+            Tuning = new TuningRequest(TunerKind.Terrestrial, Wanted, 50001),
+            OutputRoot = "primary",
+            RecordingId = $"k-{sessionId}",
+            EndsAt = Start.AddHours(1),
+        };
 }

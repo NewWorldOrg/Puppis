@@ -494,13 +494,16 @@ public sealed class IdleMeasurementYieldsTests
 
         if (riderHearsItsDeadlineFirst)
         {
-            riderTurns.RunWhatIsHeld();
+            riderTurns.RunUntil(() => riding.IsCompleted);
+            leaderTurns.RunUntil(() => leading.IsCompleted);
         }
-
-        leaderTurns.RunUntil(() => leading.IsCompleted);
-        riderTurns.RunWhatArrivesNext();
-        steps.AdvanceElsewhere(StepLimit);
-        riderTurns.RunUntil(() => riding.IsCompleted);
+        else
+        {
+            leaderTurns.RunUntil(() => leading.IsCompleted);
+            riderTurns.RunWhatArrivesNext();
+            steps.AdvanceElsewhere(StepLimit);
+            riderTurns.RunUntil(() => riding.IsCompleted);
+        }
 
         TunerSession leader = await StartedAsync(leading);
         TunerSession rider = await StartedAsync(riding);
