@@ -198,8 +198,8 @@ public sealed class RiderWhoseHostLeftTests
         Assert.False(second.IsCompleted);
 
         leaderTurns.RunUntil(() => leading.IsCompleted);
-        firstTurns.RunWhatIsHeld();
-        secondTurns.RunWhatIsHeld();
+        firstTurns.RunWhatArrivesNext();
+        secondTurns.RunWhatArrivesNext();
         clock.AdvanceElsewhere(HandOver);
         firstTurns.RunUntil(() => first.IsCompleted);
         secondTurns.RunWhatIsHeld();
@@ -244,7 +244,7 @@ public sealed class RiderWhoseHostLeftTests
         Assert.Equal(SessionRefusal.NoDeviceFree, leaderRefused.Refusal);
         Assert.False(riding.IsCompleted);
 
-        riderTurns.RunWhatIsHeld();
+        riderTurns.RunWhatArrivesNext();
         clock.AdvanceElsewhere(HandOver);
         riderTurns.RunUntil(() => riding.IsCompleted);
 

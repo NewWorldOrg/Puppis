@@ -8,6 +8,8 @@ public sealed class HeldContinuations : SynchronizationContext
     private readonly Queue<(SendOrPostCallback Callback, object? State)> held = new();
     private readonly SemaphoreSlim arrived = new(0);
 
+    private int ran;
+
     public override void Post(SendOrPostCallback d, object? state)
     {
         lock (gate)
@@ -44,6 +46,14 @@ public sealed class HeldContinuations : SynchronizationContext
     {
         while (RunOne())
         { }
+    }
+
+    public void RunWhatArrivesNext()
+    {
+        int ranBefore = ran;
+
+        RunUntil(() => ran > ranBefore);
+        RunWhatIsHeld();
     }
 
     public void RunUntil(Func<bool> done)
@@ -86,6 +96,7 @@ public sealed class HeldContinuations : SynchronizationContext
         finally
         {
             SetSynchronizationContext(before);
+            ran++;
         }
 
         return true;

@@ -498,7 +498,7 @@ public sealed class IdleMeasurementYieldsTests
         }
 
         leaderTurns.RunUntil(() => leading.IsCompleted);
-        riderTurns.RunWhatIsHeld();
+        riderTurns.RunWhatArrivesNext();
         steps.AdvanceElsewhere(StepLimit);
         riderTurns.RunUntil(() => riding.IsCompleted);
 
