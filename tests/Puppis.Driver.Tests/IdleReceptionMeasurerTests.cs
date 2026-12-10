@@ -338,7 +338,7 @@ public sealed class IdleReceptionMeasurerTests
         IdleReceptionMeasurer measurer = Measurer();
         clock.Advance(Rested);
         TunerSession receiving = await StartedAsync(manager.BeginAsync(Live("viewer", Here, "north")));
-        await WaitUntilAsync(() => receiving.Quality?.HasLock is true);
+        await Task.Run(() => Assert.True(SpinWait.SpinUntil(() => receiving.Quality?.HasLock is true, Deadlock)));
 
         Assert.Equal(new IdleMeasurement("south", Here, IdleMeasurementEnd.Kept), measurer.MeasureIfDue());
         Assert.Equal(new ReceptionStanding(1, 0, null, clock.GetUtcNow()), book.StandingOf("south", On(Here)));
@@ -1078,8 +1078,25 @@ public sealed class IdleReceptionMeasurerTests
         Assert.Empty(log.Saying("could be read again"));
     }
 
-    private static Task WaitUntilAsync(Func<bool> met) =>
-        Task.Run(() => Assert.True(SpinWait.SpinUntil(met, Deadlock), "What the test waited for never happened."));
+    private async Task WaitUntilAsync(Func<bool> met)
+    {
+        DateTime giveUp = DateTime.UtcNow + Deadlock;
+
+        while (true)
+        {
+            Task written = log.NextLine;
+
+            if (met())
+            {
+                return;
+            }
+
+            TimeSpan left = giveUp - DateTime.UtcNow;
+
+            Assert.True(left > TimeSpan.Zero, "What the test waited for never happened.");
+            Assert.Same(written, await Task.WhenAny(written, Task.Delay(left)));
+        }
+    }
 
     private sealed class FailingNow(SteppedTimeProvider inner) : TimeProvider
     {

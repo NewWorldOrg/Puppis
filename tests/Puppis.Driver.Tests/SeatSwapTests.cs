@@ -314,10 +314,13 @@ public sealed class SeatSwapTests : IDisposable
         device.AwaitParkedBefore(2);
 
         SessionSubscription seat = seats.Subscribe(SubscriberKind.Piggyback);
+        int waitingBefore = clock.Waiting;
         Task<bool> handOver = watching.ReadFromInsteadAsync(new SeatedTunerDevice(seat), null, seat, Deadlock);
 
+        Assert.Equal(waitingBefore + 1, clock.Waiting);
         Assert.False(handOver.IsCompleted);
         Assert.Equal(1, device.Reads);
+        Assert.Equal(2, device.Parks);
 
         device.Allow(1);
 
@@ -723,9 +726,11 @@ public sealed class SeatSwapTests : IDisposable
         device.Allow(2);
         device.AwaitParkedBefore(3);
 
+        int waitingBefore = clock.Waiting;
         Task<SessionStart> begun = manager.BeginAsync(Request("s-2", SessionPurpose.Recording));
 
-        Assert.True(SpinWait.SpinUntil(() => IsHeldBy(manager, "s-2"), Deadlock));
+        Assert.True(SpinWait.SpinUntil(() => clock.Waiting > waitingBefore, Deadlock));
+        Assert.True(IsHeldBy(manager, "s-2"));
         Assert.False(begun.IsCompleted);
         Assert.Equal(2, device.Reads);
         Assert.Equal(3, device.Parks);
@@ -1018,11 +1023,13 @@ public sealed class SeatSwapTests : IDisposable
 
         tuners.AwaitAsking(Deadlock);
 
+        int waitingBefore = clock.Waiting;
         Task<SessionStart> taker = Task.Run(() =>
             manager.BeginAsync(Request("s-2", SessionPurpose.Recording))
         );
 
-        Assert.True(SpinWait.SpinUntil(() => IsHeldBy(manager, "s-2"), Deadlock));
+        Assert.True(SpinWait.SpinUntil(() => clock.Waiting > waitingBefore, Deadlock));
+        Assert.True(IsHeldBy(manager, "s-2"));
         Assert.False(taker.IsCompleted);
 
         tuners.LetGo();
