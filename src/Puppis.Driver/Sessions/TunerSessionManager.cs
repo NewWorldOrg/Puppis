@@ -417,12 +417,12 @@ public sealed class TunerSessionManager(
         {
             var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId, seatBy);
             SessionStart start = await ServeAsync(request, grant, claim, directory, now, cancellationToken);
+            seatBy = claim.SeatBy ?? seatBy;
 
             if (claim.FellThrough is { } fallen && decidedAgain < RidesDecidedAgain && !fallen.TimeRanOut)
             {
                 decidedAgain++;
                 cancellationToken.ThrowIfCancellationRequested();
-                seatBy = fallen.SeatBy;
                 SayTheRideFellThrough(request.SessionId, grant, decidedAgain, fallen);
                 grant = pool.Acquire(asking);
 
@@ -482,7 +482,7 @@ public sealed class TunerSessionManager(
     private sealed record FallenRide(DateTimeOffset SeatBy, bool TimeRanOut);
 
     private DateTimeOffset SeatByFor(TunerClaim claim, string deviceId) =>
-        claim.SeatBy ?? timeProvider.GetUtcNow() + PatienceOfARiderOn(deviceId);
+        claim.WaitsNoLaterThan(timeProvider.GetUtcNow() + PatienceOfARiderOn(deviceId));
 
     private TimeSpan LeftUntil(DateTimeOffset by)
     {
@@ -573,7 +573,14 @@ public sealed class TunerSessionManager(
 
         public TunerClearance? GaveUpOn { get; private set; }
 
-        public DateTimeOffset? SeatBy => seatBy;
+        public DateTimeOffset? SeatBy { get; private set; } = seatBy;
+
+        public DateTimeOffset WaitsNoLaterThan(DateTimeOffset by)
+        {
+            SeatBy ??= by;
+
+            return SeatBy.Value;
+        }
 
         public FallenRide? FellThrough { get; private set; }
 
