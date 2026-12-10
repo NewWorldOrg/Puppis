@@ -268,14 +268,14 @@ public sealed class IdleMeasurementYieldsTests
         return (reached, release);
     }
 
-    private void Prefer(string deviceId)
+    private void Prefer(string deviceId, DateTimeOffset? at = null)
     {
         foreach (string tuner in new[] { "north", "south" })
         {
             book.Note(
                 tuner,
                 ReceptionChannel.Of(Wanted),
-                new ReceptionResult(DateTimeOffset.UtcNow, true, tuner == deviceId ? 30 : 10),
+                new ReceptionResult(at ?? DateTimeOffset.UtcNow, true, tuner == deviceId ? 30 : 10),
                 () => false
             );
         }
@@ -448,14 +448,30 @@ public sealed class IdleMeasurementYieldsTests
         return session;
     }
 
+    private static readonly TimeSpan StepLimit = TimeSpan.FromSeconds(10);
+
+    private readonly SteppedTimeProvider steps = new(Start);
+
+    private TunerSessionManager OnSteps(params string[] devices) =>
+        new(
+            Configured(devices),
+            hardware,
+            steps,
+            log,
+            tunerGrace: TimeSpan.Zero,
+            handOverLimit: StepLimit,
+            deviceCheck: hardware,
+            reception: book
+        );
+
     [Fact]
     public async Task ARiderIsNotRefusedWhenTheOneItRodeGivesUpOnACloseThatHangsAndGoesToAnotherTuner()
     {
-        Prefer("north");
-        (TunerSessionManager limited, _) = OnTheWallClock("north", "south");
+        Prefer("north", steps.GetUtcNow());
+        TunerSessionManager stepped = OnSteps("north", "south");
         using var closing = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        TunerSession before = await StartedOnAsync(limited, "before", "north");
+        TunerSession before = await StartedOnAsync(stepped, "before", "north");
         hardware.WhileClosing = _ =>
         {
             closing.Set();
@@ -463,13 +479,21 @@ public sealed class IdleMeasurementYieldsTests
         };
         before.Stop();
         await Task.Run(() => Assert.True(closing.Wait(Deadlock)));
+        HeldContinuations leaderTurns = new();
+        HeldContinuations riderTurns = new();
 
-        Task<SessionStart> leading = AskFor(limited, "leader");
-        await Task.Delay(ShortLimit / 2);
-        Task<SessionStart> riding = AskFor(limited, "rider");
+        Task<SessionStart> leading = leaderTurns.Begin(() => AskFor(stepped, "leader"));
+        steps.AdvanceElsewhere(StepLimit / 2);
+        Task<SessionStart> riding = riderTurns.Begin(() => AskFor(stepped, "rider"));
 
-        Assert.Equal(TunerAllocationState.Tuning, limited.Allocations().Single(tuner => tuner.DeviceId is "north").State);
-        Assert.Equal(2, limited.Allocations().Single(tuner => tuner.DeviceId is "north").Sinks.Count);
+        Assert.Equal(TunerAllocationState.Tuning, stepped.Allocations().Single(tuner => tuner.DeviceId is "north").State);
+        Assert.Equal(2, stepped.Allocations().Single(tuner => tuner.DeviceId is "north").Sinks.Count);
+
+        steps.AdvanceElsewhere(StepLimit / 2);
+        leaderTurns.RunUntil(() => leading.IsCompleted);
+        riderTurns.RunWhatArrivesNext();
+        steps.AdvanceElsewhere(StepLimit / 2);
+        riderTurns.RunUntil(() => riding.IsCompleted);
 
         TunerSession leader = await StartedAsync(leading);
         TunerSession rider = await StartedAsync(riding);
