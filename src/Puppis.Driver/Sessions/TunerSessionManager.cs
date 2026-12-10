@@ -409,47 +409,69 @@ public sealed class TunerSessionManager(
         }
 
         PoolGrant grant = pool.Acquire(asking);
+        bool movedOn = false;
+        int decidedAgain = 0;
 
-        if (!grant.IsGranted)
+        while (grant.IsGranted)
         {
-            return Refusal(request, grant);
+            var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId);
+            SessionStart start = await ServeAsync(request, grant, claim, directory, now, cancellationToken);
+
+            if (claim.RideFellThrough && decidedAgain < RidesDecidedAgain)
+            {
+                decidedAgain++;
+                cancellationToken.ThrowIfCancellationRequested();
+                SayTheRideFellThrough(request.SessionId, grant, decidedAgain);
+                grant = pool.Acquire(asking);
+
+                continue;
+            }
+
+            if (movedOn || claim.GaveUpOn is not { } stuck)
+            {
+                return start;
+            }
+
+            movedOn = true;
+            asking = asking with { LeftOut = [claim.DeviceId] };
+            grant = MoveOn(request, asking, claim.DeviceId, stuck, start);
         }
 
-        var claim = new TunerClaim(pool, grant.DeviceId, request.SessionId);
-        SessionStart start = await ServeAsync(request, grant, claim, directory, now, cancellationToken);
+        return Refusal(request, grant);
+    }
 
-        if (claim.GaveUpOn is not { } stuck)
-        {
-            return start;
-        }
-
+    private PoolGrant MoveOn(StartSessionRequest request, PoolRequest asking, string stuckOn, TunerClearance stuck, SessionStart start)
+    {
         PoolGrant another = request.DeviceId is null
-            ? pool.Acquire(asking with { LeftOut = [claim.DeviceId] })
+            ? pool.Acquire(asking)
             : PoolGrant.Refused(PoolVerdict.DeviceBusy, start.Detail);
 
         if (!another.IsGranted)
         {
-            SayWhatHeldTheRequestUp(stuck, claim.DeviceId, request.SessionId);
+            SayWhatHeldTheRequestUp(stuck, stuckOn, request.SessionId);
 
-            return Refusal(request, another);
+            return another;
         }
 
         logger.LogInformation(
             "Session {SessionId} gave up waiting for the device {DeviceId} and goes to {Another} instead.",
             request.SessionId.Value,
-            claim.DeviceId,
+            stuckOn,
             another.DeviceId
         );
 
-        return await ServeAsync(
-            request,
-            another,
-            new TunerClaim(pool, another.DeviceId, request.SessionId),
-            directory,
-            now,
-            cancellationToken
-        );
+        return another;
     }
+
+    private void SayTheRideFellThrough(SessionId sessionId, PoolGrant grant, int decidedAgain) =>
+        logger.LogInformation(
+            "Session {SessionId} would have ridden on the device {DeviceId} through {Host}, which is not reading it, so the request is decided again ({Count} of {Limit}).",
+            sessionId.Value,
+            grant.DeviceId,
+            grant.Holder.Value,
+            decidedAgain,
+            RidesDecidedAgain
+        );
 
     private async Task<SessionId?> StopTheReplacedAsync(StartSessionRequest request, CancellationToken cancellationToken)
     {
@@ -529,6 +551,14 @@ public sealed class TunerSessionManager(
         public string DeviceId => deviceId;
 
         public TunerClearance? GaveUpOn { get; private set; }
+
+        public bool RideFellThrough { get; private set; }
+
+        public void FallThrough()
+        {
+            Leave();
+            RideFellThrough = true;
+        }
 
         public void GiveUpOn(TunerClearance clearance, TunerRefusal why)
         {
@@ -1119,7 +1149,7 @@ public sealed class TunerSessionManager(
 
         if (!readiness.Ready || !sessions.TryGetValue(grant.Holder, out TunerSession? host))
         {
-            claim.Leave();
+            claim.FallThrough();
 
             return SessionStart.Refused(
                 SessionRefusal.DeviceUnavailable,
