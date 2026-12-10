@@ -271,6 +271,9 @@ public sealed class SeatSwapTests : IDisposable
         return session;
     }
 
+    private static bool IsHeldBy(TunerSessionManager manager, string sessionId) =>
+        manager.Allocations().Any(tuner => tuner.Holder == SessionId.Parse(sessionId));
+
     private static void StopAll(params TunerSession[] sessions)
     {
         foreach (TunerSession session in sessions)
@@ -311,19 +314,14 @@ public sealed class SeatSwapTests : IDisposable
         device.AwaitParkedBefore(2);
 
         SessionSubscription seat = seats.Subscribe(SubscriberKind.Piggyback);
-        Task<bool> handOver = Task.Run(() =>
-            watching.ReadFromInstead(new SeatedTunerDevice(seat), null, seat, Deadlock)
-        );
+        Task<bool> handOver = watching.ReadFromInsteadAsync(new SeatedTunerDevice(seat), null, seat, Deadlock);
 
-        Assert.NotSame(
-            handOver,
-            await Task.WhenAny(handOver, Task.Delay(NoPatience))
-        );
+        Assert.False(handOver.IsCompleted);
         Assert.Equal(1, device.Reads);
 
         device.Allow(1);
 
-        Assert.True(await handOver);
+        Assert.True(await handOver.WaitAsync(Deadlock));
 
         seats.Publish(Marked(9));
 
@@ -568,19 +566,24 @@ public sealed class SeatSwapTests : IDisposable
     }
 
     [Fact]
-    public async Task WhoeverIsTooLateToSettleWaitsForTheOneThatGotThereFirst()
+    public void WhoeverIsTooLateToSettleWaitsForTheOneThatGotThereFirst()
     {
         var settled = new SettledOnce();
 
         Assert.True(settled.TrySettle());
 
-        Task<bool> late = Task.Run(settled.SettleUnlessAnotherAlreadyHas);
+        bool? lateSettled = null;
+        var late = new Thread(() => lateSettled = settled.SettleUnlessAnotherAlreadyHas()) { IsBackground = true };
 
-        Assert.NotSame(late, await Task.WhenAny(late, Task.Delay(NoPatience)));
+        late.Start();
+
+        Assert.True(SpinWait.SpinUntil(() => late.ThreadState.HasFlag(ThreadState.WaitSleepJoin), Deadlock));
+        Assert.Null(lateSettled);
 
         settled.HasFinished();
 
-        Assert.False(await late.WaitAsync(Deadlock));
+        Assert.True(late.Join(Deadlock));
+        Assert.False(lateSettled);
     }
 
     [Fact]
@@ -720,25 +723,23 @@ public sealed class SeatSwapTests : IDisposable
         device.Allow(2);
         device.AwaitParkedBefore(3);
 
-        Task<SessionStart> begun = Task.Run(() =>
-            manager.BeginAsync(Request("s-2", SessionPurpose.Recording))
-        );
+        Task<SessionStart> begun = manager.BeginAsync(Request("s-2", SessionPurpose.Recording));
 
-        Assert.NotSame(
-            begun,
-            await Task.WhenAny(begun, Task.Delay(NoPatience))
-        );
+        Assert.True(SpinWait.SpinUntil(() => IsHeldBy(manager, "s-2"), Deadlock));
+        Assert.False(begun.IsCompleted);
         Assert.Equal(2, device.Reads);
         Assert.Equal(3, device.Parks);
 
-        while (!begun.IsCompleted)
+        while (watching.RidesOn is null)
         {
+            long parks = device.Parks;
+
             device.Allow(1);
 
-            await Task.WhenAny(begun, Task.Delay(NoPatience));
+            Assert.True(SpinWait.SpinUntil(() => watching.RidesOn is not null || device.Parks > parks, Deadlock));
         }
 
-        SessionStart start = await begun;
+        SessionStart start = await begun.WaitAsync(Deadlock);
 
         Assert.True(start.TryGetSession(out TunerSession? recording), start.Detail);
         Assert.Same(recording, watching.RidesOn);
@@ -1021,7 +1022,8 @@ public sealed class SeatSwapTests : IDisposable
             manager.BeginAsync(Request("s-2", SessionPurpose.Recording))
         );
 
-        Assert.NotSame(taker, await Task.WhenAny(taker, Task.Delay(NoPatience)));
+        Assert.True(SpinWait.SpinUntil(() => IsHeldBy(manager, "s-2"), Deadlock));
+        Assert.False(taker.IsCompleted);
 
         tuners.LetGo();
 
@@ -1055,14 +1057,16 @@ public sealed class SeatSwapTests : IDisposable
 
         tuners.AwaitAsking(Deadlock);
 
+        int waitingBefore = clockOfItsOwn.Waiting;
         Task<SessionStart> taker = Task.Run(() =>
             manager.BeginAsync(Request("s-2", SessionPurpose.Recording))
         );
 
-        clockOfItsOwn.AwaitSomethingWaitingOnTheClock(Deadlock);
+        Assert.True(SpinWait.SpinUntil(() => clockOfItsOwn.Waiting > waitingBefore, Deadlock));
         clockOfItsOwn.Advance(patience - TimeSpan.FromSeconds(1));
 
-        Assert.NotSame(taker, await Task.WhenAny(taker, Task.Delay(NoPatience)));
+        Assert.Equal(waitingBefore + 1, clockOfItsOwn.Waiting);
+        Assert.False(taker.IsCompleted);
 
         clockOfItsOwn.Advance(TimeSpan.FromSeconds(2));
 
@@ -1099,14 +1103,16 @@ public sealed class SeatSwapTests : IDisposable
 
         Assert.True(device.Reading.Wait(Deadlock));
 
+        int waitingBefore = clockOfItsOwn.Waiting;
         Task<SessionStart> taker = Task.Run(() =>
             manager.BeginAsync(Request("s-2", SessionPurpose.Recording))
         );
 
-        clockOfItsOwn.AwaitSomethingWaitingOnTheClock(Deadlock);
+        Assert.True(SpinWait.SpinUntil(() => clockOfItsOwn.Waiting > waitingBefore, Deadlock));
         clockOfItsOwn.Advance(patience - TimeSpan.FromSeconds(1));
 
-        Assert.NotSame(taker, await Task.WhenAny(taker, Task.Delay(NoPatience)));
+        Assert.Equal(waitingBefore + 1, clockOfItsOwn.Waiting);
+        Assert.False(taker.IsCompleted);
 
         clockOfItsOwn.Advance(TimeSpan.FromSeconds(2));
 

@@ -130,7 +130,7 @@ public sealed class EveryProgrammeSeatTests : IDisposable
         Assert.True(source.Reading.Wait(Deadlock));
         IReadOnlyList<byte[]> parts = Parts();
         Task<TunerSession> joining = Task.Run(() => Started(manager, Request("rec-1", SessionPurpose.Recording)));
-        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        Assert.True(SpinWait.SpinUntil(() => HasJoined(manager, "rec-1"), Deadlock));
         source.Feed(parts[0]);
         TunerSession recording = await joining.WaitAsync(Deadlock);
 
@@ -155,9 +155,10 @@ public sealed class EveryProgrammeSeatTests : IDisposable
         TunerSession live = Started(manager, Request("live-1", SessionPurpose.Live));
         Assert.True(source.Reading.Wait(Deadlock));
         Task<TunerSession> joining = Task.Run(() => Started(manager, Request("rec-1", SessionPurpose.Recording)));
-        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        Assert.True(SpinWait.SpinUntil(() => HasJoined(manager, "rec-1"), Deadlock));
         source.Feed(withoutTheEcm);
         Assert.True(SpinWait.SpinUntil(() => source.Waiting is 0, Deadlock));
+        await source.ReadAgain().WaitAsync(Deadlock);
         clock.Advance(TransportStreamDescrambler.LongestLiveHold);
         TunerSession recording = await joining.WaitAsync(Deadlock);
         Assert.True(SpinWait.SpinUntil(() => live.Counters.Snapshot().ScrambledPackets > 0, Deadlock));
@@ -181,6 +182,7 @@ public sealed class EveryProgrammeSeatTests : IDisposable
         TunerSession live = Started(manager, Request("live-1", SessionPurpose.Live));
         source.Feed(Parts()[0][..^SyntheticScrambledStream.PacketLength]);
         Assert.True(SpinWait.SpinUntil(() => source.Waiting is 0, Deadlock));
+        await source.ReadAgain().WaitAsync(Deadlock);
         clock.Advance(TransportStreamDescrambler.LongestLiveHold - TimeSpan.FromMilliseconds(1));
         await source.ReadAgain().WaitAsync(Deadlock);
         await source.ReadAgain().WaitAsync(Deadlock);
@@ -332,6 +334,9 @@ public sealed class EveryProgrammeSeatTests : IDisposable
             TimeProvider.System,
             NullLogger<TunerSessionManager>.Instance
         );
+
+    private static bool HasJoined(TunerSessionManager manager, string sessionId) =>
+        manager.Allocations().Any(tuner => tuner.Sinks.Contains(SessionId.Parse(sessionId)));
 
     private static StartSessionRequest Request(string sessionId, SessionPurpose purpose, int? service = Service) =>
         new()
