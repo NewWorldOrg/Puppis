@@ -35,6 +35,8 @@ public sealed class MeasuredHardware : ITunerDeviceFactory, IReceptionProbeFacto
 
     public Action<string>? WhileOpening { get; set; }
 
+    public Action<string>? WhileCreating { get; set; }
+
     public Action<string>? WhileTuning { get; set; }
 
     public Action<string, int>? WhileReading { get; set; }
@@ -117,6 +119,7 @@ public sealed class MeasuredHardware : ITunerDeviceFactory, IReceptionProbeFacto
         string deviceId = device.Id!;
 
         Take(deviceId, $"opened {deviceId} {tuning.PhysicalChannel}");
+        WhileCreating?.Invoke(deviceId);
 
         if (Dead.Contains((deviceId, tuning.PhysicalChannel)))
         {

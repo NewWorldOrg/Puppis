@@ -39,6 +39,8 @@ public sealed class TunerSessionManager(
 {
     public const int RetainedSessions = 64;
 
+    public const int RidesDecidedAgain = 2;
+
     public const int DifferentChannelsThatFaultTheDevice = 2;
 
     public const int LockReadingsThatCountAsNow = 2;
