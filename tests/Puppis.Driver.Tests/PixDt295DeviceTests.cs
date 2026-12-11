@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
@@ -384,6 +386,104 @@ public sealed class Dt295TunerDeviceTests
 
         Assert.Equal(TuningFailure.LockedWithoutData, Assert.Throws<DvbDeviceException>(() => device.Read(188, CancellationToken.None)).Failure);
         await later;
+        device.Dispose();
+    }
+
+    [Fact]
+    public void ThePaddingOfTheFrameIsLeftOutAndTheNullPacketsTheBroadcastCarriesAreKept()
+    {
+        (Dt295TunerDevice device, FakeDt295 fake, _) = Opened(broadcasting: false);
+        int units = UnitsPerTransfer * 28;
+        uint[] carried =
+        [
+            .. Enumerable.Range(0, units).Where(unit => unit % MultiplexFramePadding.PacketsInAFrame % 3 is 0).Select(unit => (uint)unit),
+        ];
+        fake.Broadcast(
+            units,
+            unit => unit % MultiplexFramePadding.PacketsInAFrame % 3 is 0 && unit / MultiplexFramePadding.PacketsInAFrame is not 1
+                ? 0x0100
+                : TsPacket.NullPid
+        );
+
+        List<byte[]> handed = [];
+        using CancellationTokenSource givingUp = new(TimeSpan.FromMinutes(1));
+
+        while (handed.Count < carried.Length)
+        {
+            handed.AddRange(device.Read(TsPacketReader.PacketLength * 1000, givingUp.Token).Chunk(TsPacketReader.PacketLength));
+        }
+
+        Assert.All(handed, packet => Assert.Equal(0x47, packet[0]));
+        Assert.Equal(carried, handed.Select(packet => BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(4))));
+        Assert.Equal(
+            MultiplexFramePadding.PacketsInAFrame / 3,
+            handed.Count(packet => TsPacket.PidOf(packet) is TsPacket.NullPid)
+        );
+        Assert.Equal(units - carried.Length, device.PaddingLeftOut);
+        Assert.Equal(0, device.Overflows);
+        device.Dispose();
+    }
+
+    [Fact]
+    public async Task ALockedTunerThatSendsOnlyNullPacketsSaysHowManyItLeftOut()
+    {
+        FakeDt295 fake = FakeDt295.Locking();
+        fake.BroadcastPid = TsPacket.NullPid;
+        (Dt295TunerDevice device, _, SteppedClock clock) = Opened(fake);
+        Task<DvbDeviceException> reading = Task.Run(() =>
+            Assert.Throws<DvbDeviceException>(() => device.Read(188, CancellationToken.None))
+        );
+
+        while (!reading.IsCompleted)
+        {
+            long seen = device.PaddingLeftOut;
+            SpinWait.SpinUntil(() => reading.IsCompleted || device.PaddingLeftOut > seen);
+            clock.Advance(TimeSpan.FromSeconds(6));
+            await Task.WhenAny(reading, Task.Delay(50));
+        }
+
+        DvbDeviceException failed = await reading;
+
+        Assert.Equal(TuningFailure.LockedWithoutData, failed.Failure);
+        Assert.Matches(@"only null packets \([1-9][0-9]*\) arrived", failed.Message);
+        device.Dispose();
+    }
+
+    private static readonly TerrestrialChannel Channel23 = new(23);
+
+    private static (Dt295TunerDevice Device, FakeDt295 Fake, long LeftOut) HavingLeftOutTwoTransfersOfPadding()
+    {
+        (Dt295TunerDevice device, FakeDt295 fake, _) = Opened(broadcasting: false);
+        int units = UnitsPerTransfer * 2;
+        fake.Broadcast(units, _ => TsPacket.NullPid);
+        SpinWait.SpinUntil(() => device.PaddingLeftOut == units, TimeSpan.FromSeconds(30));
+
+        return (device, fake, units);
+    }
+
+    [Fact]
+    public void TuningAgainCarriesWhatWasLeftOutOnTheChannelBefore()
+    {
+        (Dt295TunerDevice device, _, long leftOut) = HavingLeftOutTwoTransfersOfPadding();
+
+        device.Retune(Channel23, new TunerOpening("pix", DeviceKind.Terrestrial, Channel23, SessionPurpose.Live), CancellationToken.None);
+
+        Assert.Equal(leftOut, device.PaddingLeftOut);
+        device.Dispose();
+    }
+
+    [Fact]
+    public void TuningAgainThatDoesNotLockCountsWhatWasLeftOutOnce()
+    {
+        (Dt295TunerDevice device, FakeDt295 fake, long leftOut) = HavingLeftOutTwoTransfersOfPadding();
+        fake.Demodulator[0x80] = 0xAF;
+
+        DvbDeviceException refused = Assert.Throws<DvbDeviceException>(() =>
+            device.Retune(Channel23, new TunerOpening("pix", DeviceKind.Terrestrial, Channel23, SessionPurpose.Live), CancellationToken.None)
+        );
+
+        Assert.Equal(TuningFailure.NoLock, refused.Failure);
+        Assert.Equal(leftOut, device.PaddingLeftOut);
         device.Dispose();
     }
 

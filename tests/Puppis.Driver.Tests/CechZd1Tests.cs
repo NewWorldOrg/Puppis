@@ -1,6 +1,7 @@
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Transport;
 using Puppis.Driver.Tuning;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb;
@@ -341,6 +342,100 @@ public sealed class CaptureUnpackerTests
 
         Assert.Equal(1, unpacker.Realignments);
         Assert.All(Enumerable.Range(0, packets.Count / 188), packet => Assert.Equal(0x47, packets[packet * 188]));
+    }
+
+    private static byte[] UnitsCarrying(params int[] pids)
+    {
+        byte[] stream = new byte[pids.Length * CaptureUnpacker.UnitBytes];
+
+        for (int unit = 0; unit < pids.Length; unit++)
+        {
+            int at = (unit * CaptureUnpacker.UnitBytes) + CaptureUnpacker.StampBytes;
+            stream[at] = 0x47;
+            stream[at + 1] = (byte)(pids[unit] >> 8);
+            stream[at + 2] = (byte)pids[unit];
+            stream[at + 3] = 0x10;
+            stream[at + 4] = (byte)unit;
+        }
+
+        return stream;
+    }
+
+    private static int[] PlacesOf(List<byte> packets) =>
+        [.. packets.Chunk(TsPacketReader.PacketLength).Select(packet => (int)packet[4])];
+
+    [Fact]
+    public void NullPacketsAreHandedOnWhenNothingSaysWhichArePadding()
+    {
+        CaptureUnpacker unpacker = new();
+        List<byte> packets = [];
+
+        unpacker.Unpack(UnitsCarrying(0x0100, TsPacket.NullPid, TsPacket.NullPid, 0x0110, TsPacket.NullPid, 0x0100), packets);
+
+        Assert.Equal([0, 1, 2, 3, 4, 5], PlacesOf(packets));
+    }
+
+    [Fact]
+    public void WhatTheFrameCallsPaddingIsNotHandedOnAndTheRestKeepTheirOrder()
+    {
+        MultiplexFramePadding padding = new();
+        CaptureUnpacker unpacker = new(padding);
+        List<byte> packets = [];
+        byte[] stream = UnitsCarrying(TsPacket.NullPid, 0x0100, TsPacket.NullPid, TsPacket.NullPid, 0x0110, TsPacket.NullPid, 0x0100, 0x1FFE);
+
+        for (int at = 0; at < stream.Length; at += 100)
+        {
+            unpacker.Unpack(stream.AsSpan(at, Math.Min(100, stream.Length - at)), packets);
+        }
+
+        Assert.Equal([1, 4, 6, 7], PlacesOf(packets));
+        Assert.Equal(4, padding.LeftOut);
+        Assert.Equal(0, unpacker.Realignments);
+    }
+
+    [Fact]
+    public void NothingButPaddingLeavesNothingToHandOn()
+    {
+        MultiplexFramePadding padding = new();
+        CaptureUnpacker unpacker = new(padding);
+        List<byte> packets = [];
+
+        int taken = unpacker.Unpack(UnitsCarrying(TsPacket.NullPid, TsPacket.NullPid, TsPacket.NullPid), packets);
+
+        Assert.Equal(0, taken);
+        Assert.Empty(packets);
+        Assert.Equal(3, padding.LeftOut);
+    }
+
+    [Fact]
+    public void AfterLostBytesThePlacesInTheFrameAreLearnedAgain()
+    {
+        MultiplexFramePadding padding = new();
+        CaptureUnpacker unpacker = new(padding);
+        List<byte> packets = [];
+        byte[] frame = UnitsCarrying([.. Enumerable.Repeat(0x0100, MultiplexFramePadding.PacketsInAFrame)]);
+        byte[] after = UnitsCarrying(0x0100, TsPacket.NullPid, 0x0100, 0x0100);
+
+        unpacker.Unpack(frame, packets);
+        unpacker.Unpack([.. after.AsSpan(100)], packets);
+
+        Assert.Equal(1, unpacker.Realignments);
+        Assert.Equal(1, padding.LeftOut);
+    }
+
+    [Fact]
+    public void ForgettingWhatWasHeldAlsoForgetsThePlacesInTheFrame()
+    {
+        MultiplexFramePadding padding = new();
+        CaptureUnpacker unpacker = new(padding);
+        List<byte> packets = [];
+        byte[] frame = UnitsCarrying([.. Enumerable.Repeat(0x0100, MultiplexFramePadding.PacketsInAFrame)]);
+
+        unpacker.Unpack(frame, packets);
+        unpacker.Forget();
+        unpacker.Unpack(UnitsCarrying(TsPacket.NullPid, 0x0100, 0x0100), packets);
+
+        Assert.Equal(1, padding.LeftOut);
     }
 }
 

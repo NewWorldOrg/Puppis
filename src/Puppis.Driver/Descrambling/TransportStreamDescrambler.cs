@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Logging;
 
+using Puppis.Driver.Transport;
+
 namespace Puppis.Driver.Descrambling;
 
 public sealed class TransportStreamDescrambler : IDescrambler
@@ -301,7 +303,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
             ReadOnlySpan<byte> packet = shelf.At(offset, PacketLength);
             bool carriesAPayload = (packet[1] & 0x80) is 0 && (packet[3] & PayloadPresent) is not 0;
 
-            if (carriesAPayload && PidOf(packet) == pid)
+            if (carriesAPayload && TsPacket.PidOf(packet) == pid)
             {
                 return packet[3] & 0x0F;
             }
@@ -338,7 +340,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
             return;
         }
 
-        int pid = PidOf(packet);
+        int pid = TsPacket.PidOf(packet);
         int scrambling = packet[3] >> 6;
         int adaptation = (packet[3] >> 4) & 0x03;
         int start = PayloadStart(packet, adaptation);
@@ -364,8 +366,6 @@ public sealed class TransportStreamDescrambler : IDescrambler
 
         unkeyed = !TryUnscramble(packet, pid, start) && scrambling is EvenKey or OddKey;
     }
-
-    private static int PidOf(ReadOnlySpan<byte> packet) => ((packet[1] & 0x1F) << 8) | packet[2];
 
     private static int PayloadStart(ReadOnlySpan<byte> packet, int adaptation)
     {
@@ -515,7 +515,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
         {
             ReadOnlySpan<byte> packet = shelf.At(offset, PacketLength);
             int start = SectionStart(packet);
-            if (PidOf(packet) != pid || start < 0)
+            if (TsPacket.PidOf(packet) != pid || start < 0)
             {
                 continue;
             }
@@ -636,7 +636,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
             Span<byte> packet = shelf.At(offset, PacketLength);
             int adaptation = (packet[3] >> 4) & 0x03;
 
-            return TryUnscramble(packet, PidOf(packet), PayloadStart(packet, adaptation));
+            return TryUnscramble(packet, TsPacket.PidOf(packet), PayloadStart(packet, adaptation));
         });
     }
 
@@ -696,7 +696,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
     }
 
     private IEnumerable<int> HeldOn(HashSet<int> pids) =>
-        waiting.Select(offset => PidOf(shelf.At(offset, PacketLength))).Where(pids.Contains);
+        waiting.Select(offset => TsPacket.PidOf(shelf.At(offset, PacketLength))).Where(pids.Contains);
 
     private void ReportTheHead(string? met, string? reached, int tablePackets)
     {
@@ -973,7 +973,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
     private List<int> HeldWithoutAnAnsweredEcm() =>
         [
             .. waiting
-                .Select(offset => PidOf(shelf.At(offset, PacketLength)))
+                .Select(offset => TsPacket.PidOf(shelf.At(offset, PacketLength)))
                 .Where(pid => !Answered(map.EcmFor(pid))),
         ];
 
@@ -991,7 +991,7 @@ public sealed class TransportStreamDescrambler : IDescrambler
         && map.PatSeen
         && map.EcmPids.Count > 0
         && Answered(map.EcmPids)
-        && waiting.All(offset => Answered(map.EcmFor(PidOf(shelf.At(offset, PacketLength)))));
+        && waiting.All(offset => Answered(map.EcmFor(TsPacket.PidOf(shelf.At(offset, PacketLength)))));
 
     private bool Answered(int? ecm) => ecm is int named && Answered([named]);
 

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Transport;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb.Bridge;
 
@@ -162,7 +163,7 @@ public sealed class Dt295Bridge
 
     public void ReadyTheEndpoint(StageTimes? stages = null) => ReadsWaiting(stages);
 
-    public Dt295Stream StartStream(StageTimes? stages = null)
+    public Dt295Stream StartStream(StageTimes? stages = null, MultiplexFramePadding? padding = null)
     {
         lock (gate)
         {
@@ -172,7 +173,7 @@ public sealed class Dt295Bridge
             capturing = true;
             capture.Start();
             stages?.Mark("intake");
-            stream = new Dt295Stream(usb, new BridgeMemory(usb), capture.Writer, waiting, pacing);
+            stream = new Dt295Stream(usb, new BridgeMemory(usb), capture.Writer, waiting, pacing, padding);
             stream.Start();
             streaming = true;
             stages?.Mark("copying start");

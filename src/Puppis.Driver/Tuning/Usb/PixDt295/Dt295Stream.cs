@@ -23,7 +23,8 @@ public sealed class Dt295Stream : IDisposable
     private readonly Func<uint> writer;
     private readonly IUsbBulkReader reader;
     private readonly DevicePacing pacing;
-    private readonly CaptureUnpacker unpacker = new();
+    private readonly MultiplexFramePadding? padding;
+    private readonly CaptureUnpacker unpacker;
     private readonly List<byte> unpacked = [];
     private readonly Queue<byte[]> packets = new();
     private int heldBytes;
@@ -39,8 +40,17 @@ public sealed class Dt295Stream : IDisposable
     private long dropped;
     private uint sequence;
 
-    public Dt295Stream(TurnTakingConnection usb, BridgeMemory memory, Func<uint> writer, IUsbBulkReader reader, DevicePacing pacing)
+    public Dt295Stream(
+        TurnTakingConnection usb,
+        BridgeMemory memory,
+        Func<uint> writer,
+        IUsbBulkReader reader,
+        DevicePacing pacing,
+        MultiplexFramePadding? padding = null
+    )
     {
+        this.padding = padding;
+        unpacker = new CaptureUnpacker(padding);
         this.usb = usb;
         this.memory = memory;
         this.writer = writer;
@@ -53,6 +63,8 @@ public sealed class Dt295Stream : IDisposable
     public long Losses => Interlocked.Read(ref skips) + unpacker.Realignments + Interlocked.Read(ref dropped);
 
     public long Skips => Interlocked.Read(ref skips);
+
+    public long PaddingLeftOut => padding?.LeftOut ?? 0;
 
     public bool Faulted
     {

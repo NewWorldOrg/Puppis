@@ -18,6 +18,8 @@ public readonly record struct TsPacket(
     public const int CounterWrap = 16;
 
     public bool IsNull => Pid is NullPid;
+
+    public static int PidOf(ReadOnlySpan<byte> packet) => ((packet[1] & 0x1F) << 8) | packet[2];
 }
 
 public sealed class TsPacketReader

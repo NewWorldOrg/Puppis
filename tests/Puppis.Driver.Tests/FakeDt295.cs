@@ -108,6 +108,8 @@ internal sealed class FakeDt295 : IUsbConnection, IFr30Memory
 
     public bool Broadcasting { get; set; }
 
+    public int BroadcastPid { get; set; }
+
     private byte unitCounter;
 
     public byte[] AnswerToReset { get; set; } = [0x3B, 0xF0, 0x12, 0x00, 0xFF, 0x91, 0x81, 0xB1, 0x7C, 0x45, 0x1F, 0x03, 0x00];
@@ -210,12 +212,37 @@ internal sealed class FakeDt295 : IUsbConnection, IFr30Memory
         }
     }
 
+    public void Broadcast(int units, Func<int, int> pidOf)
+    {
+        lock (sync)
+        {
+            uint writer = ReadWord(CopyProgram.WriterPosition);
+
+            for (int unit = 0; unit < units; unit++)
+            {
+                uint at = CopyProgram.RingStart + writer;
+                Store(at, 0);
+                Store(at + 4, 0x47000010 | ((uint)pidOf(unit) << 8) | (uint)(unit & 0xF));
+                Store(at + 8, (uint)unit);
+
+                for (uint word = 12; word < 192; word += 4)
+                {
+                    Store(at + word, 0);
+                }
+
+                writer = (writer + 192) % CopyProgram.RingBytes;
+            }
+
+            Store(CopyProgram.WriterPosition, writer);
+        }
+    }
+
     private uint WriteOneUnit()
     {
         uint writer = Load(CopyProgram.WriterPosition);
         uint at = CopyProgram.RingStart + writer;
         Store(at, 0);
-        Store(at + 4, 0x47000000 | (uint)(unitCounter++ & 0xF));
+        Store(at + 4, 0x47000000 | ((uint)BroadcastPid << 8) | (uint)(unitCounter++ & 0xF));
         writer = (writer + 192) % CopyProgram.RingBytes;
         Store(CopyProgram.WriterPosition, writer);
 
