@@ -175,8 +175,6 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         try
         {
             stopping.ThrowIfCancellationRequested();
-            long losses = stream.Losses;
-            long leftOut = stream.NullPacketsLeftOut;
 
             if (!bridge.StopStream())
             {
@@ -184,12 +182,13 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             }
 
             marked.Mark("stream stopped");
-            lossesBefore += losses;
-            leftOutBefore += leftOut;
             Tune(bridge, next, marked, bridge.ReadyingTheStream(marked), stopping);
             bridge.Frontend.AwaitErrorFreePackets(marked);
             stopping.ThrowIfCancellationRequested();
-            stream = bridge.StartStream(marked);
+            Dt295Stream started = bridge.StartStream(marked);
+            lossesBefore += stream.Losses;
+            leftOutBefore += stream.NullPacketsLeftOut;
+            stream = started;
             channel = Describe(next);
             logger?.LogInformation("{Opening}: tuned again on the open tuner and streaming in {Stages}.", what, marked);
         }
