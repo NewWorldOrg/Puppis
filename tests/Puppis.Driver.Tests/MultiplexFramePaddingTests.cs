@@ -6,10 +6,22 @@ public sealed class MultiplexFramePaddingTests
 {
     private const int Carried = 0x0100;
 
+    private static readonly byte[] CarriedPacket = Packet(Carried);
+    private static readonly byte[] NullPacket = Packet(TsPacket.NullPid);
+
     private static byte[] Packet(int pid) => [0x47, (byte)(pid >> 8), (byte)pid, 0x10];
 
-    private static bool[] AFrame(MultiplexFramePadding padding, Func<int, int> pidAt) =>
-        [.. Enumerable.Range(0, MultiplexFramePadding.PacketsInAFrame).Select(place => padding.IsPadding(Packet(pidAt(place))))];
+    private static bool[] AFrame(MultiplexFramePadding padding, Func<int, int> pidAt)
+    {
+        bool[] padded = new bool[MultiplexFramePadding.PacketsInAFrame];
+
+        for (int place = 0; place < padded.Length; place++)
+        {
+            padded[place] = padding.IsPadding(pidAt(place) is TsPacket.NullPid ? NullPacket : CarriedPacket);
+        }
+
+        return padded;
+    }
 
     [Fact]
     public void ANullPacketInAPlaceThatHasCarriedNothingIsPadding()
@@ -73,7 +85,7 @@ public sealed class MultiplexFramePaddingTests
 
         for (int frame = 0; frame < MultiplexFramePadding.FramesAPlaceStaysKnownToCarry; frame++)
         {
-            Assert.All(AFrame(padding, _ => TsPacket.NullPid), Assert.False);
+            Assert.DoesNotContain(true, AFrame(padding, _ => TsPacket.NullPid));
         }
 
         Assert.All(AFrame(padding, _ => TsPacket.NullPid), Assert.True);
