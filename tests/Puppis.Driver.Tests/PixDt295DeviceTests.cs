@@ -390,12 +390,20 @@ public sealed class Dt295TunerDeviceTests
     }
 
     [Fact]
-    public void NullPacketsAreLeftOutAndTheRestKeepTheirOrder()
+    public void ThePaddingOfTheFrameIsLeftOutAndTheNullPacketsTheBroadcastCarriesAreKept()
     {
         (Dt295TunerDevice device, FakeDt295 fake, _) = Opened(broadcasting: false);
-        int units = UnitsPerTransfer * 2;
-        uint[] carried = [.. Enumerable.Range(0, units).Where(unit => unit % 3 is 0).Select(unit => (uint)unit)];
-        fake.Broadcast(units, unit => unit % 3 is 0 ? 0x0100 : TsPacket.NullPid);
+        int units = UnitsPerTransfer * 28;
+        uint[] carried =
+        [
+            .. Enumerable.Range(0, units).Where(unit => unit % MultiplexFramePadding.PacketsInAFrame % 3 is 0).Select(unit => (uint)unit),
+        ];
+        fake.Broadcast(
+            units,
+            unit => unit % MultiplexFramePadding.PacketsInAFrame % 3 is 0 && unit / MultiplexFramePadding.PacketsInAFrame is not 1
+                ? 0x0100
+                : TsPacket.NullPid
+        );
 
         List<byte[]> handed = [];
 
@@ -405,9 +413,12 @@ public sealed class Dt295TunerDeviceTests
         }
 
         Assert.All(handed, packet => Assert.Equal(0x47, packet[0]));
-        Assert.All(handed, packet => Assert.Equal(0x0100, ((packet[1] & 0x1F) << 8) | packet[2]));
         Assert.Equal(carried, handed.Select(packet => BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(4))));
-        Assert.Equal(units - carried.Length, device.NullPacketsLeftOut);
+        Assert.Equal(
+            MultiplexFramePadding.PacketsInAFrame / 3,
+            handed.Count(packet => TsPacket.PidOf(packet) is TsPacket.NullPid)
+        );
+        Assert.Equal(units - carried.Length, device.PaddingLeftOut);
         Assert.Equal(0, device.Overflows);
         device.Dispose();
     }
@@ -424,8 +435,8 @@ public sealed class Dt295TunerDeviceTests
 
         while (!reading.IsCompleted)
         {
-            long seen = device.NullPacketsLeftOut;
-            SpinWait.SpinUntil(() => reading.IsCompleted || device.NullPacketsLeftOut > seen);
+            long seen = device.PaddingLeftOut;
+            SpinWait.SpinUntil(() => reading.IsCompleted || device.PaddingLeftOut > seen);
             clock.Advance(TimeSpan.FromSeconds(6));
             await Task.WhenAny(reading, Task.Delay(50));
         }
@@ -439,12 +450,12 @@ public sealed class Dt295TunerDeviceTests
 
     private static readonly TerrestrialChannel Channel23 = new(23);
 
-    private static (Dt295TunerDevice Device, FakeDt295 Fake, long LeftOut) HavingLeftOutTwoTransfersOfNullPackets()
+    private static (Dt295TunerDevice Device, FakeDt295 Fake, long LeftOut) HavingLeftOutTwoTransfersOfPadding()
     {
         (Dt295TunerDevice device, FakeDt295 fake, _) = Opened(broadcasting: false);
         int units = UnitsPerTransfer * 2;
         fake.Broadcast(units, _ => TsPacket.NullPid);
-        SpinWait.SpinUntil(() => device.NullPacketsLeftOut == units, TimeSpan.FromSeconds(30));
+        SpinWait.SpinUntil(() => device.PaddingLeftOut == units, TimeSpan.FromSeconds(30));
 
         return (device, fake, units);
     }
@@ -452,18 +463,18 @@ public sealed class Dt295TunerDeviceTests
     [Fact]
     public void TuningAgainCarriesWhatWasLeftOutOnTheChannelBefore()
     {
-        (Dt295TunerDevice device, _, long leftOut) = HavingLeftOutTwoTransfersOfNullPackets();
+        (Dt295TunerDevice device, _, long leftOut) = HavingLeftOutTwoTransfersOfPadding();
 
         device.Retune(Channel23, new TunerOpening("pix", DeviceKind.Terrestrial, Channel23, SessionPurpose.Live), CancellationToken.None);
 
-        Assert.Equal(leftOut, device.NullPacketsLeftOut);
+        Assert.Equal(leftOut, device.PaddingLeftOut);
         device.Dispose();
     }
 
     [Fact]
     public void TuningAgainThatDoesNotLockCountsWhatWasLeftOutOnce()
     {
-        (Dt295TunerDevice device, FakeDt295 fake, long leftOut) = HavingLeftOutTwoTransfersOfNullPackets();
+        (Dt295TunerDevice device, FakeDt295 fake, long leftOut) = HavingLeftOutTwoTransfersOfPadding();
         fake.Demodulator[0x80] = 0xAF;
 
         DvbDeviceException refused = Assert.Throws<DvbDeviceException>(() =>
@@ -471,7 +482,7 @@ public sealed class Dt295TunerDeviceTests
         );
 
         Assert.Equal(TuningFailure.NoLock, refused.Failure);
-        Assert.Equal(leftOut, device.NullPacketsLeftOut);
+        Assert.Equal(leftOut, device.PaddingLeftOut);
         device.Dispose();
     }
 

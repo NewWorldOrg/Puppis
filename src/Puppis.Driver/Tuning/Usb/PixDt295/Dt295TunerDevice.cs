@@ -3,6 +3,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 using Puppis.Driver.Descrambling;
+using Puppis.Driver.Transport;
 using Puppis.Driver.Tuning.Dvb;
 using Puppis.Driver.Tuning.Usb.Bridge;
 
@@ -53,7 +54,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
 
     public long Overflows => lossesBefore + stream.Losses;
 
-    public long NullPacketsLeftOut => leftOutBefore + stream.NullPacketsLeftOut;
+    public long PaddingLeftOut => leftOutBefore + stream.PaddingLeftOut;
 
     public ISignalQualitySource? Quality => this;
 
@@ -106,7 +107,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             Tune(bridge, channel, marked, bridge.ReadyingTheStream(marked), stopping);
             bridge.Frontend.AwaitErrorFreePackets(marked);
             stopping.ThrowIfCancellationRequested();
-            Dt295Stream stream = bridge.StartStream(marked);
+            Dt295Stream stream = bridge.StartStream(marked, PaddingOf(channel));
             var device = new Dt295TunerDevice(bridge, stream, pacing, bytePatience, Describe(channel), keep, logger);
             device.SayItOpened(Stopwatch.GetElapsedTime(started), marked, what);
 
@@ -185,9 +186,9 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             Tune(bridge, next, marked, bridge.ReadyingTheStream(marked), stopping);
             bridge.Frontend.AwaitErrorFreePackets(marked);
             stopping.ThrowIfCancellationRequested();
-            Dt295Stream started = bridge.StartStream(marked);
+            Dt295Stream started = bridge.StartStream(marked, PaddingOf(next));
             lossesBefore += stream.Losses;
-            leftOutBefore += stream.NullPacketsLeftOut;
+            leftOutBefore += stream.PaddingLeftOut;
             stream = started;
             channel = Describe(next);
             logger?.LogInformation("{Opening}: tuned again on the open tuner and streaming in {Stages}.", what, marked);
@@ -354,7 +355,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         }
 
         Dt295Stream reading = stream;
-        long leftOut = reading.NullPacketsLeftOut;
+        long leftOut = reading.PaddingLeftOut;
         byte[] taken;
 
         try
@@ -370,7 +371,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
 
         return taken.Length > 0
             ? taken
-            : throw NothingArrived(reading.NullPacketsLeftOut - leftOut, cancellationToken);
+            : throw NothingArrived(reading.PaddingLeftOut - leftOut, cancellationToken);
     }
 
     public void Dispose()
@@ -387,6 +388,9 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
 
         LetGo(bridge, keep, Volatile.Read(ref faulted) || stream.Faulted, logger);
     }
+
+    private static MultiplexFramePadding? PaddingOf(DvbChannel channel) =>
+        channel is TerrestrialChannel ? new MultiplexFramePadding() : null;
 
     private static string Describe(DvbChannel channel) =>
         channel switch

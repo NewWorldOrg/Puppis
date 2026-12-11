@@ -2,7 +2,7 @@ using Puppis.Driver.Transport;
 
 namespace Puppis.Driver.Tuning.Usb.Bridge;
 
-public sealed class CaptureUnpacker(bool leavesNullPacketsOut = false)
+public sealed class CaptureUnpacker(MultiplexFramePadding? padding = null)
 {
     public const int StampBytes = 4;
 
@@ -13,16 +13,14 @@ public sealed class CaptureUnpacker(bool leavesNullPacketsOut = false)
     private byte[] pending = new byte[UnitBytes * 2];
     private int held;
     private bool aligned;
-    private long nullPacketsLeftOut;
 
     public long Realignments { get; private set; }
-
-    public long NullPacketsLeftOut => Interlocked.Read(ref nullPacketsLeftOut);
 
     public void Forget()
     {
         held = 0;
         aligned = false;
+        padding?.StartOver();
     }
 
     public int Unpack(ReadOnlySpan<byte> arrived, List<byte> packets)
@@ -47,6 +45,7 @@ public sealed class CaptureUnpacker(bool leavesNullPacketsOut = false)
             {
                 aligned = false;
                 Realignments++;
+                padding?.StartOver();
 
                 continue;
             }
@@ -54,10 +53,8 @@ public sealed class CaptureUnpacker(bool leavesNullPacketsOut = false)
             ReadOnlySpan<byte> packet = pending.AsSpan(at + StampBytes, TsPacketReader.PacketLength);
             at += UnitBytes;
 
-            if (leavesNullPacketsOut && TsPacket.PidOf(packet) is TsPacket.NullPid)
+            if (padding is not null && padding.IsPadding(packet))
             {
-                Interlocked.Increment(ref nullPacketsLeftOut);
-
                 continue;
             }
 
