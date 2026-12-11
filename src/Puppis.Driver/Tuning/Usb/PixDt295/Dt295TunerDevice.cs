@@ -27,6 +27,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
     private Dt295Stream stream;
     private string channel;
     private long lossesBefore;
+    private long leftOutBefore;
     private bool closed;
     private bool faulted;
     private Action<SignalQuality>? summary;
@@ -51,6 +52,8 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
     }
 
     public long Overflows => lossesBefore + stream.Losses;
+
+    public long NullPacketsLeftOut => leftOutBefore + stream.NullPacketsLeftOut;
 
     public ISignalQualitySource? Quality => this;
 
@@ -173,6 +176,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
         {
             stopping.ThrowIfCancellationRequested();
             long losses = stream.Losses;
+            long leftOut = stream.NullPacketsLeftOut;
 
             if (!bridge.StopStream())
             {
@@ -181,6 +185,7 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
 
             marked.Mark("stream stopped");
             lossesBefore += losses;
+            leftOutBefore += leftOut;
             Tune(bridge, next, marked, bridge.ReadyingTheStream(marked), stopping);
             bridge.Frontend.AwaitErrorFreePackets(marked);
             stopping.ThrowIfCancellationRequested();
@@ -349,11 +354,13 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             throw Dt295Stream.Closing(cancellationToken);
         }
 
+        Dt295Stream reading = stream;
+        long leftOut = reading.NullPacketsLeftOut;
         byte[] taken;
 
         try
         {
-            taken = stream.Take(count, bytePatience, cancellationToken);
+            taken = reading.Take(count, bytePatience, cancellationToken);
         }
         catch (DvbDeviceException)
         {
@@ -362,7 +369,9 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             throw;
         }
 
-        return taken.Length > 0 ? taken : throw NothingArrived(cancellationToken);
+        return taken.Length > 0
+            ? taken
+            : throw NothingArrived(reading.NullPacketsLeftOut - leftOut, cancellationToken);
     }
 
     public void Dispose()
@@ -389,9 +398,10 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             _ => channel.ToString(),
         };
 
-    private Exception NothingArrived(CancellationToken cancellationToken)
+    private Exception NothingArrived(long nullPackets, CancellationToken cancellationToken)
     {
         string waited = $"{bytePatience.TotalSeconds:0.#} seconds";
+        string arrived = nullPackets > 0 ? $"only null packets ({nullPackets}) arrived" : "no transport stream arrived";
         bool locked;
 
         try
@@ -411,13 +421,13 @@ public sealed class Dt295TunerDevice : IRetunableTunerDevice, ISignalQualitySour
             Volatile.Write(ref faulted, true);
 
             return DvbFailure.Refused(
-                $"{bridge.Path}: no transport stream arrived on {channel} within {waited}, and the demodulator would not say whether it is still locked."
+                $"{bridge.Path}: {arrived} on {channel} within {waited}, and the demodulator would not say whether it is still locked."
             );
         }
 
         return locked
-            ? DvbFailure.LockedWithoutData($"{bridge.Path}: the demodulator is locked on {channel} and no transport stream arrived within {waited}.")
-            : DvbFailure.NoLock($"{bridge.Path}: no transport stream arrived on {channel} within {waited}, and the demodulator is no longer locked.");
+            ? DvbFailure.LockedWithoutData($"{bridge.Path}: the demodulator is locked on {channel} and {arrived} within {waited}.")
+            : DvbFailure.NoLock($"{bridge.Path}: {arrived} on {channel} within {waited}, and the demodulator is no longer locked.");
     }
 
     private void SayItOpened(TimeSpan took, StageTimes stages, string what)

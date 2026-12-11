@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
@@ -383,6 +385,51 @@ public sealed class Dt295TunerDeviceTests
         });
 
         Assert.Equal(TuningFailure.LockedWithoutData, Assert.Throws<DvbDeviceException>(() => device.Read(188, CancellationToken.None)).Failure);
+        await later;
+        device.Dispose();
+    }
+
+    [Fact]
+    public void NullPacketsAreLeftOutAndTheRestKeepTheirOrder()
+    {
+        (Dt295TunerDevice device, FakeDt295 fake, _) = Opened(broadcasting: false);
+        int units = UnitsPerTransfer * 2;
+        uint[] carried = [.. Enumerable.Range(0, units).Where(unit => unit % 3 is 0).Select(unit => (uint)unit)];
+        fake.Broadcast(units, unit => unit % 3 is 0 ? 0x0100 : TsPacket.NullPid);
+
+        List<byte[]> handed = [];
+
+        while (handed.Count < carried.Length)
+        {
+            handed.AddRange(device.Read(TsPacketReader.PacketLength * 1000, CancellationToken.None).Chunk(TsPacketReader.PacketLength));
+        }
+
+        Assert.All(handed, packet => Assert.Equal(0x47, packet[0]));
+        Assert.All(handed, packet => Assert.Equal(0x0100, ((packet[1] & 0x1F) << 8) | packet[2]));
+        Assert.Equal(carried, handed.Select(packet => BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(4))));
+        Assert.Equal(units - carried.Length, device.NullPacketsLeftOut);
+        Assert.Equal(0, device.Overflows);
+        device.Dispose();
+    }
+
+    [Fact]
+    public async Task ALockedTunerThatSendsOnlyNullPacketsSaysHowManyItLeftOut()
+    {
+        FakeDt295 fake = FakeDt295.Locking();
+        fake.BroadcastPid = TsPacket.NullPid;
+        (Dt295TunerDevice device, _, SteppedClock clock) = Opened(fake);
+        Task later = Task.Run(async () =>
+        {
+            await Task.Delay(200);
+            long seen = device.NullPacketsLeftOut;
+            SpinWait.SpinUntil(() => device.NullPacketsLeftOut > seen, TimeSpan.FromSeconds(30));
+            clock.Advance(TimeSpan.FromSeconds(6));
+        });
+
+        DvbDeviceException failed = Assert.Throws<DvbDeviceException>(() => device.Read(188, CancellationToken.None));
+
+        Assert.Equal(TuningFailure.LockedWithoutData, failed.Failure);
+        Assert.Matches(@"only null packets \([1-9][0-9]*\) arrived", failed.Message);
         await later;
         device.Dispose();
     }

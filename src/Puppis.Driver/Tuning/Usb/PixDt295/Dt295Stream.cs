@@ -23,7 +23,7 @@ public sealed class Dt295Stream : IDisposable
     private readonly Func<uint> writer;
     private readonly IUsbBulkReader reader;
     private readonly DevicePacing pacing;
-    private readonly CaptureUnpacker unpacker = new();
+    private readonly CaptureUnpacker unpacker = new(leavesNullPacketsOut: true);
     private readonly List<byte> unpacked = [];
     private readonly Queue<byte[]> packets = new();
     private int heldBytes;
@@ -53,6 +53,8 @@ public sealed class Dt295Stream : IDisposable
     public long Losses => Interlocked.Read(ref skips) + unpacker.Realignments + Interlocked.Read(ref dropped);
 
     public long Skips => Interlocked.Read(ref skips);
+
+    public long NullPacketsLeftOut => unpacker.NullPacketsLeftOut;
 
     public bool Faulted
     {
