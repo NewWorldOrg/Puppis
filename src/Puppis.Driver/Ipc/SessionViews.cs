@@ -37,13 +37,7 @@ public static class SessionViews
             FailureTitle = SessionFailureTitles.Of(session.FailureCause),
             AppendedAfter = session.AppendedAfter,
             FirstWrittenAt = session.FirstWrittenAt,
-            Counters = session.Counters.Snapshot() with
-            {
-                DiscardedBytes = session.DiscardedBytes,
-                Resyncs = session.Resyncs,
-                DeviceOverflows = session.DeviceOverflows,
-                LockLosses = session.LockLosses,
-            },
+            Counters = session.StreamCounts(),
         };
 
     public static IReadOnlyList<SessionSnapshot> All(

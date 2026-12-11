@@ -269,6 +269,15 @@ public sealed class TunerSession : IDisposable
 
     public ContinuityCounterTracker Counters { get; } = new();
 
+    public SessionCounters StreamCounts() =>
+        Counters.Snapshot() with
+        {
+            DiscardedBytes = DiscardedBytes,
+            Resyncs = Resyncs,
+            DeviceOverflows = DeviceOverflows,
+            LockLosses = LockLosses,
+        };
+
     public long BytesRecorded => recordingWriter?.BytesWritten ?? 0;
 
     public DateTimeOffset? AppendedAfter => recordingWriter?.AppendedAfter;
@@ -934,17 +943,36 @@ public sealed class TunerSession : IDisposable
         }
     }
 
+    private const string WhatWasCounted =
+        " ({Packets} packets, {TransportErrors} transport errors, {Drops} drops, {Duplicates} duplicates, {Discontinuities} discontinuities, {ScrambledPackets} scrambled packets, {DiscardedBytes} discarded bytes, {Resyncs} resyncs, {DeviceOverflows} device overflows, {LockLosses} lock losses)";
+
+    private static object?[] CountsOf(SessionCounters counted) =>
+        [
+            counted.Packets,
+            counted.TransportErrors,
+            counted.Drops,
+            counted.Duplicates,
+            counted.Discontinuities,
+            counted.ScrambledPackets,
+            counted.DiscardedBytes,
+            counted.Resyncs,
+            counted.DeviceOverflows,
+            counted.LockLosses,
+        ];
+
     private void ReportTheOutcome(ILogger log, string purpose)
     {
+        long read = Interlocked.Read(ref bytesRead);
+        SessionCounters counted = StreamCounts();
+
         if (StopReason is SessionStopReason.DrainCapReached)
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after reading {BytesRead} bytes from the tuner and is marked failed.",
-                SessionId.Value,
-                purpose,
-                DeviceId,
-                Interlocked.Read(ref bytesRead)
+                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after reading {BytesRead} bytes from the tuner"
+                    + WhatWasCounted
+                    + " and is marked failed.",
+                [SessionId.Value, purpose, DeviceId, read, .. CountsOf(counted)]
             );
 
             return;
@@ -954,12 +982,10 @@ public sealed class TunerSession : IDisposable
         {
             log.LogWarning(
                 FailureCause is OperationCanceledException { StackTrace: null } ? null : FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} gave its tuner up after reading {BytesRead} bytes from it: {Detail}",
-                SessionId.Value,
-                purpose,
-                DeviceId,
-                Interlocked.Read(ref bytesRead),
-                FailureCause?.Message
+                "Session {SessionId} ({Purpose}) on {DeviceId} gave its tuner up after reading {BytesRead} bytes from it"
+                    + WhatWasCounted
+                    + ": {Detail}",
+                [SessionId.Value, purpose, DeviceId, read, .. CountsOf(counted), FailureCause?.Message]
             );
 
             return;
@@ -969,39 +995,37 @@ public sealed class TunerSession : IDisposable
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after reading {BytesRead} bytes from the tuner.",
-                SessionId.Value,
-                purpose,
-                DeviceId,
-                StopReason,
-                Interlocked.Read(ref bytesRead)
+                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after reading {BytesRead} bytes from the tuner"
+                    + WhatWasCounted
+                    + ".",
+                [SessionId.Value, purpose, DeviceId, StopReason, read, .. CountsOf(counted)]
             );
 
             return;
         }
 
-        log.LogInformation(
-            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after reading {BytesRead} bytes from the tuner.",
-            SessionId.Value,
-            purpose,
-            DeviceId,
-            StopReason,
-            Interlocked.Read(ref bytesRead)
+        log.Log(
+            StreamHealth.IsPoor(read, counted) ? LogLevel.Warning : LogLevel.Information,
+            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after reading {BytesRead} bytes from the tuner"
+                + WhatWasCounted
+                + ".",
+            [SessionId.Value, purpose, DeviceId, StopReason, read, .. CountsOf(counted)]
         );
     }
 
     private void ReportTheOutcomeOfTheRecording(ILogger log, string purpose, string recordingId)
     {
+        long recorded = BytesRecorded;
+        SessionCounters counted = StreamCounts();
+
         if (StopReason is SessionStopReason.DrainCapReached)
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes of the recording {RecordingId} and is marked failed.",
-                SessionId.Value,
-                purpose,
-                DeviceId,
-                BytesRecorded,
-                recordingId
+                "Session {SessionId} ({Purpose}) on {DeviceId} was cut short by shutdown after {BytesRecorded} bytes of the recording {RecordingId}"
+                    + WhatWasCounted
+                    + " and is marked failed.",
+                [SessionId.Value, purpose, DeviceId, recorded, recordingId, .. CountsOf(counted)]
             );
 
             return;
@@ -1011,26 +1035,21 @@ public sealed class TunerSession : IDisposable
         {
             log.LogError(
                 FailureCause,
-                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}.",
-                SessionId.Value,
-                purpose,
-                DeviceId,
-                StopReason,
-                BytesRecorded,
-                recordingId
+                "Session {SessionId} ({Purpose}) on {DeviceId} failed ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}"
+                    + WhatWasCounted
+                    + ".",
+                [SessionId.Value, purpose, DeviceId, StopReason, recorded, recordingId, .. CountsOf(counted)]
             );
 
             return;
         }
 
-        log.LogInformation(
-            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}.",
-            SessionId.Value,
-            purpose,
-            DeviceId,
-            StopReason,
-            BytesRecorded,
-            recordingId
+        log.Log(
+            StreamHealth.IsPoor(recorded, counted) ? LogLevel.Warning : LogLevel.Information,
+            "Session {SessionId} ({Purpose}) on {DeviceId} ended ({StopReason}) after {BytesRecorded} bytes of the recording {RecordingId}"
+                + WhatWasCounted
+                + ".",
+            [SessionId.Value, purpose, DeviceId, StopReason, recorded, recordingId, .. CountsOf(counted)]
         );
     }
 

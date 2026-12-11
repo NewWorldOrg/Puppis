@@ -97,6 +97,65 @@ public sealed class SessionLogTests : IDisposable
     private CapturedLine TheLineAbout(string partOfTheTemplate, string sessionId) =>
         Assert.Single(log.Saying(partOfTheTemplate), line => Equals(line.Values["SessionId"], sessionId));
 
+    private static string Counted(SessionCounters counted) =>
+        $"({counted.Packets} packets, {counted.TransportErrors} transport errors, {counted.Drops} drops, "
+        + $"{counted.Duplicates} duplicates, {counted.Discontinuities} discontinuities, "
+        + $"{counted.ScrambledPackets} scrambled packets, {counted.DiscardedBytes} discarded bytes, "
+        + $"{counted.Resyncs} resyncs, {counted.DeviceOverflows} device overflows, {counted.LockLosses} lock losses)";
+
+    private static void CarriesTheCounts(SessionCounters counted, CapturedLine line)
+    {
+        Assert.Equal(counted.Packets, line.Values["Packets"]);
+        Assert.Equal(counted.TransportErrors, line.Values["TransportErrors"]);
+        Assert.Equal(counted.Drops, line.Values["Drops"]);
+        Assert.Equal(counted.Duplicates, line.Values["Duplicates"]);
+        Assert.Equal(counted.Discontinuities, line.Values["Discontinuities"]);
+        Assert.Equal(counted.ScrambledPackets, line.Values["ScrambledPackets"]);
+        Assert.Equal(counted.DiscardedBytes, line.Values["DiscardedBytes"]);
+        Assert.Equal(counted.Resyncs, line.Values["Resyncs"]);
+        Assert.Equal(counted.DeviceOverflows, line.Values["DeviceOverflows"]);
+        Assert.Equal(counted.LockLosses, line.Values["LockLosses"]);
+    }
+
+    private static byte[] APacketMarkedAsATransportError()
+    {
+        byte[] packet = new byte[188];
+        packet[0] = 0x47;
+        packet[1] = 0x81;
+        packet[3] = 0x10;
+
+        return packet;
+    }
+
+    private sealed class HandsOutOverAndOver(byte[] pattern) : ITunerDeviceFactory
+    {
+        public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
+            new Repeating(pattern);
+
+        private sealed class Repeating(byte[] pattern) : ITunerDevice
+        {
+            private int offset;
+
+            public long Overflows => 0;
+
+            public byte[] Read(int count, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                byte[] bytes = new byte[count];
+                for (int index = 0; index < count; index++)
+                {
+                    bytes[index] = pattern[offset];
+                    offset = (offset + 1) % pattern.Length;
+                }
+
+                return bytes;
+            }
+
+            public void Dispose() { }
+        }
+    }
+
     private sealed class OpensNothing(Exception failure) : ITunerDeviceFactory
     {
         public ITunerDevice Create(DeviceSettings device, TuningRequest tuning, TuneParams? tune, HeadHold hold) =>
@@ -404,7 +463,7 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal(factory.Given, line.Values["BytesRead"]);
         Assert.False(line.Values.ContainsKey("BytesRecorded"));
         Assert.Equal(
-            $"Session s-1 ({named}) on adapter0 ended (Requested) after reading {factory.Given} bytes from the tuner.",
+            $"Session s-1 ({named}) on adapter0 ended (Requested) after reading {factory.Given} bytes from the tuner {Counted(session.StreamCounts())}.",
             line.Message
         );
     }
@@ -439,7 +498,79 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal("k-s-1", line.Values["RecordingId"]);
         Assert.Equal(session.BytesRecorded, line.Values["BytesRecorded"]);
         Assert.False(line.Values.ContainsKey("BytesRead"));
-        Assert.EndsWith($" after {session.BytesRecorded} bytes of the recording k-s-1.", line.Message, StringComparison.Ordinal);
+        Assert.EndsWith(
+            $" after {session.BytesRecorded} bytes of the recording k-s-1 {Counted(session.StreamCounts())}.",
+            line.Message,
+            StringComparison.Ordinal
+        );
+    }
+
+    [Fact]
+    public async Task ARecordingOfASoundStreamEndsAsInformationAndSaysWhatItCounted()
+    {
+        TunerSessionManager manager = Manager();
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Recording);
+
+        Assert.True(SpinWait.SpinUntil(() => session.BytesRecorded > 0, Deadlock), "The recording wrote nothing.");
+        await StoppedAsync(session);
+
+        CapturedLine line = TheLineAbout("ended (", "s-1");
+        SessionCounters counted = session.StreamCounts();
+        Assert.Equal(LogLevel.Information, line.Level);
+        Assert.True(counted.Packets > 0, "The session counted no packets.");
+        Assert.Equal(0, counted.TransportErrors);
+        CarriesTheCounts(counted, line);
+        Assert.Equal(
+            $"Session s-1 (recording) on adapter0 ended (Requested) after {session.BytesRecorded} bytes of the recording k-s-1 {Counted(counted)}.",
+            line.Message
+        );
+    }
+
+    [Theory]
+    [InlineData(SessionPurpose.Recording, "BytesRecorded")]
+    [InlineData(SessionPurpose.Live, "BytesRead")]
+    public async Task ASessionWhoseTunerGaveMoreTransportErrorsThanSoundPacketsEndsAsAWarningThatSaysSo(
+        SessionPurpose purpose,
+        string bytesNamed
+    )
+    {
+        TunerSessionManager manager = Manager(new HandsOutOverAndOver(APacketMarkedAsATransportError()));
+        TunerSession session = Started(manager, "s-1", purpose);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => session.StreamCounts().TransportErrors > 0, Deadlock),
+            "The session counted no transport errors."
+        );
+        await StoppedAsync(session);
+
+        CapturedLine line = TheLineAbout("ended (", "s-1");
+        SessionCounters counted = session.StreamCounts();
+        Assert.Equal(LogLevel.Warning, line.Level);
+        Assert.Null(line.Exception);
+        Assert.Equal(0, counted.Packets);
+        Assert.IsType<long>(line.Values[bytesNamed]);
+        CarriesTheCounts(counted, line);
+        Assert.EndsWith($" {Counted(counted)}.", line.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARecordingWhoseTunerGaveBytesThatAreNotPacketsEndsAsAWarningThatSaysHowManyWereDiscarded()
+    {
+        TunerSessionManager manager = Manager(new HandsOutOverAndOver([0x00]));
+        TunerSession session = Started(manager, "s-1", SessionPurpose.Recording);
+
+        Assert.True(
+            SpinWait.SpinUntil(() => session.StreamCounts().DiscardedBytes > 0, Deadlock),
+            "The session discarded nothing."
+        );
+        await StoppedAsync(session);
+
+        CapturedLine line = TheLineAbout("ended (", "s-1");
+        SessionCounters counted = session.StreamCounts();
+        Assert.Equal(LogLevel.Warning, line.Level);
+        Assert.True(counted.DiscardedBytes * 2 > session.BytesRecorded, "Most of what was written should have been discarded.");
+        Assert.Equal(session.BytesRecorded, line.Values["BytesRecorded"]);
+        CarriesTheCounts(counted, line);
     }
 
     [Fact]
@@ -454,6 +585,7 @@ public sealed class SessionLogTests : IDisposable
         CapturedLine line = TheLineAbout("failed (", "s-1");
         Assert.Equal(LogLevel.Error, line.Level);
         Assert.Equal("No space left on device", Assert.IsType<IOException>(line.Exception).Message);
+        CarriesTheCounts(session.StreamCounts(), line);
         Assert.Equal("recording", line.Values["Purpose"]);
         Assert.Equal(SessionStopReason.RecordingFailed, line.Values["StopReason"]);
         Assert.Equal("k-s-1", line.Values["RecordingId"]);
@@ -475,8 +607,9 @@ public sealed class SessionLogTests : IDisposable
         Assert.False(line.Values.ContainsKey("RecordingId"));
         Assert.Equal(3L * TunerSession.DefaultChunkSize, line.Values["BytesRead"]);
         Assert.False(line.Values.ContainsKey("BytesRecorded"));
+        CarriesTheCounts(session.StreamCounts(), line);
         Assert.EndsWith(
-            $" failed (DeviceFailed) after reading {3L * TunerSession.DefaultChunkSize} bytes from the tuner.",
+            $" failed (DeviceFailed) after reading {3L * TunerSession.DefaultChunkSize} bytes from the tuner {Counted(session.StreamCounts())}.",
             line.Message,
             StringComparison.Ordinal
         );
@@ -501,8 +634,9 @@ public sealed class SessionLogTests : IDisposable
         Assert.Equal(guide.FailureCause!.Message, line.Values["Detail"]);
         Assert.IsType<long>(line.Values["BytesRead"]);
         Assert.False(line.Values.ContainsKey("BytesRecorded"));
+        CarriesTheCounts(guide.StreamCounts(), line);
         Assert.StartsWith(
-            $"Session guide (survey) on adapter0 gave its tuner up after reading {line.Values["BytesRead"]} bytes from it: ",
+            $"Session guide (survey) on adapter0 gave its tuner up after reading {line.Values["BytesRead"]} bytes from it {Counted(guide.StreamCounts())}: ",
             line.Message,
             StringComparison.Ordinal
         );
@@ -529,6 +663,7 @@ public sealed class SessionLogTests : IDisposable
         Assert.Same(session.FailureCause, line.Exception);
         Assert.Equal("recording", line.Values["Purpose"]);
         Assert.Equal("k-s-1", line.Values["RecordingId"]);
+        CarriesTheCounts(session.StreamCounts(), line);
     }
 
     [Fact]
