@@ -4,7 +4,7 @@ public sealed class MultiplexFramePadding
 {
     public const int PacketsInAFrame = 4608;
 
-    public const int FramesAPlaceStaysKnownToCarry = 64;
+    public const int FramesAPlaceStaysKnownToCarry = 1024;
 
     private readonly long[] lastCarriedIn = new long[PacketsInAFrame];
     private int place;
