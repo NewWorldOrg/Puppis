@@ -406,10 +406,11 @@ public sealed class Dt295TunerDeviceTests
         );
 
         List<byte[]> handed = [];
+        using CancellationTokenSource givingUp = new(TimeSpan.FromMinutes(1));
 
         while (handed.Count < carried.Length)
         {
-            handed.AddRange(device.Read(TsPacketReader.PacketLength * 1000, CancellationToken.None).Chunk(TsPacketReader.PacketLength));
+            handed.AddRange(device.Read(TsPacketReader.PacketLength * 1000, givingUp.Token).Chunk(TsPacketReader.PacketLength));
         }
 
         Assert.All(handed, packet => Assert.Equal(0x47, packet[0]));
