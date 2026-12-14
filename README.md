@@ -27,7 +27,7 @@ docker run -d --privileged \
 
 ## 設定
 
-`driver.json` に書きます。
+`PUPPIS_DRIVER_CONFIG` が指す `driver.json` に書きます。
 
 | キー | 内容 |
 | --- | --- |
