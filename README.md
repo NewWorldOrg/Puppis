@@ -37,7 +37,7 @@ docker run -d --privileged \
 | `socketPath` | ソケットのパス。既定は `/run/carina/driver.sock` |
 | `socketGroupId` | ソケットの所有グループ。既定は 10001 |
 | `shutdownGraceHours` | 止めるときに録画の終わりを待つ上限。既定は 6 時間 |
-| `name` | 画面に出すこの機械の名前 |
+| `name` | 画面に出すこの機械の名前。無ければ「この機械」 |
 | `tuner.measureWhileIdle` | 空いているチューナーで受信の強さを測るか。既定は `true` |
 | `PUPPIS_DRIVER_STATE`(環境変数) | 受信の記録(`reception.json`)とログを残すディレクトリ。無ければメモリにだけ持つ |
 
