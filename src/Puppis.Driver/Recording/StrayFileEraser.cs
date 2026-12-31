@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
-using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver.Recording;
 
 public sealed class StrayFileEraser(
-    DriverConfiguration configuration,
+    RecordingDisks disks,
     TunerSessionManager sessions,
     ILogger<StrayFileEraser> logger
 )
@@ -62,12 +62,9 @@ public sealed class StrayFileEraser(
             );
         }
 
-        if (!configuration.TryResolveOutputRoot(request.OutputRoot, out string? room))
+        if (!disks.TryResolve(request.OutputRoot, out string? room))
         {
-            string declared = string.Join(
-                ", ",
-                (configuration.OutputRoots ?? []).Select(root => root?.Name)
-            );
+            string declared = string.Join(", ", disks.Names);
 
             return FileErasure.Refused(
                 ErasureRefusal.UnknownOutputRoot,
@@ -84,7 +81,7 @@ public sealed class StrayFileEraser(
             );
         }
 
-        string? recordingId = RecordingNamedBy(request.Path);
+        string? recordingId = RecordingNamedBy(request.Path) ?? MovingFile.RecordingOf(request.Path);
         using IDisposable? claim = recordingId is null
             ? null
             : sessions.ClaimForErasure(recordingId);
@@ -93,8 +90,8 @@ public sealed class StrayFileEraser(
         {
             return FileErasure.Refused(
                 ErasureRefusal.BeingWritten,
-                $"'{request.Path}' is the file of recording '{recordingId}', which is being written, so it "
-                    + "stays where it is."
+                $"'{request.Path}' is a file of recording '{recordingId}', which is being written or moved, so "
+                    + "it stays where it is."
             );
         }
 
@@ -103,14 +100,32 @@ public sealed class StrayFileEraser(
             return gone;
         }
 
-        if (Changed(new FileInfo(full), request) is { } changed)
+        using HeldRoom? held = disks.HoldTheRoomOf(request.OutputRoot, room);
+
+        if (held is null)
+        {
+            return OutputRoom.Replaced(request.OutputRoot);
+        }
+
+        string found = Path.Combine(held.Path, Path.GetRelativePath(room, full));
+
+        if (disks.HoldsTheMark(request.OutputRoot, request.Path, held.Through))
+        {
+            return FileErasure.Refused(
+                ErasureRefusal.MarksTheDisk,
+                $"'{request.Path}' is what names the disk behind output root '{request.OutputRoot}'; without it "
+                    + "the recordings on that disk could no longer be found, so it stays where it is."
+            );
+        }
+
+        if (Changed(new FileInfo(found), request) is { } changed)
         {
             return FileErasure.Refused(ErasureRefusal.FileChanged, changed);
         }
 
         try
         {
-            File.Delete(full);
+            File.Delete(found);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

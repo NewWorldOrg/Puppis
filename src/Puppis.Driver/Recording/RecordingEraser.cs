@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
-using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver.Recording;
@@ -23,6 +23,8 @@ public enum ErasureRefusal
     NotUnderTheRoot = 6,
 
     FileChanged = 7,
+
+    MarksTheDisk = 8,
 }
 
 public sealed record FileErasure
@@ -61,7 +63,7 @@ public sealed record FileErasure
 }
 
 public sealed class RecordingEraser(
-    DriverConfiguration configuration,
+    RecordingDisks disks,
     TunerSessionManager sessions,
     ILogger<RecordingEraser> logger
 )
@@ -91,12 +93,9 @@ public sealed class RecordingEraser(
             );
         }
 
-        if (!configuration.TryResolveOutputRoot(outputRoot, out string? room))
+        if (!disks.TryResolve(outputRoot, out string? room))
         {
-            string declared = string.Join(
-                ", ",
-                (configuration.OutputRoots ?? []).Select(root => root?.Name)
-            );
+            string declared = string.Join(", ", disks.Names);
 
             return FileErasure.Refused(
                 ErasureRefusal.UnknownOutputRoot,
@@ -120,9 +119,16 @@ public sealed class RecordingEraser(
             return gone;
         }
 
-        string recorded = Path.Combine(room, RecordingFile.Of(recordingId));
+        using HeldRoom? kept = disks.HoldTheRoomOf(outputRoot, room);
 
-        if (!LiesDirectlyUnder(room, recorded))
+        if (kept is null)
+        {
+            return OutputRoom.Replaced(outputRoot!);
+        }
+
+        string recorded = Path.Combine(kept.Path, RecordingFile.Of(recordingId));
+
+        if (!LiesDirectlyUnder(kept.Path, recorded))
         {
             return FileErasure.Refused(
                 ErasureRefusal.NotARecording,

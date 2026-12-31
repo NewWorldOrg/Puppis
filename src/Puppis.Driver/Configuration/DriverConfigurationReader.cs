@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using Puppis.Driver.Disks;
+
 namespace Puppis.Driver.Configuration;
 
 public sealed record DriverConfigurationResult
@@ -189,12 +191,14 @@ public static class DriverConfigurationReader
             return Failed("file: the configuration is empty.");
         }
 
-        List<string> problems = [.. FindUnknownKeys(json), .. Validate(configuration)];
+        List<string> problems = [.. FindUnknownKeys(json), .. Validate(configuration, Names(json, DisksFolderKey))];
 
         return problems.Count is 0
             ? DriverConfigurationResult.Usable(configuration)
             : DriverConfigurationResult.Unusable(problems);
     }
+
+    private const string DisksFolderKey = "disksFolder";
 
     private static readonly string[] KnownRootKeys =
     [
@@ -202,6 +206,7 @@ public static class DriverConfigurationReader
         "socketPath",
         "socketGroupId",
         "outputRoots",
+        DisksFolderKey,
         "shutdownGraceHours",
         "liveSessionMinutes",
         "walkSessionMinutes",
@@ -321,7 +326,22 @@ public static class DriverConfigurationReader
         }
     }
 
-    private static IReadOnlyList<string> Validate(DriverConfiguration configuration)
+    private static bool Names(string json, string key)
+    {
+        using JsonDocument document = JsonDocument.Parse(
+            json,
+            new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            }
+        );
+
+        return document.RootElement.ValueKind is JsonValueKind.Object
+            && document.RootElement.TryGetProperty(key, out _);
+    }
+
+    private static IReadOnlyList<string> Validate(DriverConfiguration configuration, bool namesTheDisksFolder)
     {
         var problems = new List<string>();
 
@@ -340,6 +360,7 @@ public static class DriverConfigurationReader
         }
 
         problems.AddRange(OutputRootProblems(configuration));
+        problems.AddRange(DisksFolderProblems(configuration, namesTheDisksFolder));
 
         if (
             configuration.ShutdownGraceHours is < MinShutdownGraceHours
@@ -505,6 +526,45 @@ public static class DriverConfigurationReader
             {
                 problems.Add(
                     $"outputRoots[{index}].path: expected an absolute path, got '{root.Path}'."
+                );
+            }
+        }
+
+        return problems;
+    }
+
+    private static List<string> DisksFolderProblems(DriverConfiguration configuration, bool written)
+    {
+        var problems = new List<string>();
+
+        if (!IsAbsolutePath(configuration.DisksFolder))
+        {
+            problems.Add($"disksFolder: expected an absolute path, got '{configuration.DisksFolder}'.");
+
+            return problems;
+        }
+
+        if (!written)
+        {
+            return problems;
+        }
+
+        string folder = MountTable.Normalized(configuration.DisksFolder!);
+        IReadOnlyList<OutputRootSettings?> roots = configuration.OutputRoots ?? [];
+
+        for (int index = 0; index < roots.Count; index++)
+        {
+            if (roots[index]?.Path is not { } path || !IsAbsolutePath(path))
+            {
+                continue;
+            }
+
+            string root = MountTable.Normalized(path);
+
+            if (MountTable.Covers(root, folder) || MountTable.Covers(folder, root))
+            {
+                problems.Add(
+                    $"disksFolder: '{configuration.DisksFolder}' is the same place as outputRoots[{index}].path '{path}', inside it or around it; disks are looked for in a folder apart from every output root."
                 );
             }
         }

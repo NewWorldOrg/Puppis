@@ -120,6 +120,35 @@ public sealed class RecordingAppendTests : IDisposable
     }
 
     [Fact]
+    public void AWriterOpenedThroughAHeldFolderSaysWhenTheFileThereWasLastWritten()
+    {
+        string path = Path.Combine(root, RecordingFile.Of("k-held-through"));
+        DateTime lastWritten = new(2026, 8, 13, 20, 5, 12, DateTimeKind.Utc);
+
+        File.WriteAllBytes(path, AlreadyThere);
+        File.SetLastWriteTimeUtc(path, lastWritten);
+
+        using RecordingWriter again = new(root, "k-held-through", through: root);
+
+        Assert.Equal(new DateTimeOffset(lastWritten, TimeSpan.Zero), again.AppendedAfter);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AWriterThatBeginsAFileThroughAHeldFolderSaysItCarriedOnFromNothing(bool anEmptyFileIsThere)
+    {
+        if (anEmptyFileIsThere)
+        {
+            File.WriteAllBytes(Path.Combine(root, RecordingFile.Of("k-new-through")), []);
+        }
+
+        using RecordingWriter first = new(root, "k-new-through", through: root);
+
+        Assert.Null(first.AppendedAfter);
+    }
+
+    [Fact]
     public void ASessionTakenUpOnARecordingSaysWhenTheFileWasLastWrittenAndWhenItFirstWroteToIt()
     {
         string path = Path.Combine(root, RecordingFile.Of("k-seam"));

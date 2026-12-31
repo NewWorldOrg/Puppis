@@ -13,6 +13,7 @@ using Puppis.Driver.CardLending;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Events;
 using Puppis.Driver.Ipc;
 using Puppis.Driver.Logs;
@@ -247,6 +248,15 @@ public static class DriverHost
         builder.Services.AddSingleton<IReceptionProbeFactory>(provider =>
             provider.GetRequiredService<TunerDeviceFactory>()
         );
+        builder.Services.TryAddSingleton<IMountTable, ProcMountTable>();
+        builder.Services.TryAddSingleton<IDiskRoom, DiskRoom>();
+        builder.Services.AddSingleton(provider => new RecordingDisks(
+            provider.GetRequiredService<DriverConfiguration>(),
+            provider.GetRequiredService<IMountTable>(),
+            provider.GetRequiredService<ILogger<RecordingDisks>>(),
+            provider.GetRequiredService<IDiskRoom>(),
+            provider.GetRequiredService<TimeProvider>()
+        ));
         builder.Services.AddSingleton(provider => new TunerSessionManager(
             provider.GetRequiredService<DriverConfiguration>(),
             provider.GetRequiredService<ITunerDeviceFactory>(),
@@ -257,7 +267,8 @@ public static class DriverHost
             recordingWriters: provider.GetRequiredService<IRecordingWriterFactory>(),
             deviceCheck: provider.GetRequiredService<ITunerDeviceCheck>(),
             presence: device => provider.GetRequiredService<TunerPatrol>().LookAt(device),
-            reception: provider.GetRequiredService<ReceptionBook>()
+            reception: provider.GetRequiredService<ReceptionBook>(),
+            disks: provider.GetRequiredService<RecordingDisks>()
         ));
         builder.Services.AddSingleton(provider => new IdleReceptionMeasurer(
             provider.GetRequiredService<DriverConfiguration>(),
@@ -276,6 +287,19 @@ public static class DriverHost
             provider.GetRequiredService<DriverLifecycle>()
         );
         builder.Services.AddHostedService(provider => provider.GetRequiredService<ReceptionStore>());
+        builder.Services.AddHostedService<RecordingDisksStartup>();
+        builder.Services.TryAddSingleton(MovePace.Default);
+        builder.Services.TryAddSingleton<IMoveFiles, MoveFiles>();
+        builder.Services.AddSingleton(provider => new RecordingMover(
+            provider.GetRequiredService<RecordingDisks>(),
+            provider.GetRequiredService<TunerSessionManager>(),
+            provider.GetRequiredService<ILogger<RecordingMover>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<MovePace>(),
+            provider.GetRequiredService<IDiskRoom>(),
+            provider.GetRequiredService<IMoveFiles>()
+        ));
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<RecordingMover>());
         builder.Services.AddHostedService(provider =>
             provider.GetRequiredService<TunerSessionManager>()
         );

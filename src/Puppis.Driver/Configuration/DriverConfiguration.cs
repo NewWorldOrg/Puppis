@@ -91,7 +91,8 @@ public sealed record DriverConfiguration(
     int LiveSessionMinutes = DriverConfiguration.DefaultLiveSessionMinutes,
     int WalkSessionMinutes = DriverConfiguration.DefaultWalkSessionMinutes,
     CardLendingSettings? CardLending = null,
-    string? Name = null
+    string? Name = null,
+    string? DisksFolder = DriverConfiguration.DefaultDisksFolder
 )
 {
     public const string SocketGroupName = "carina";
@@ -107,6 +108,8 @@ public sealed record DriverConfiguration(
     public const int DefaultLiveSessionMinutes = 240;
 
     public const int DefaultWalkSessionMinutes = 30;
+
+    public const string DefaultDisksFolder = "/srv/disks";
 
     public bool TryResolveOutputRoot(string? name, [NotNullWhen(true)] out string? path)
     {

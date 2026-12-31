@@ -20,6 +20,22 @@ public static class AtomicFile
         }
     }
 
+    public static void CreateNew(string path, string contents)
+    {
+        string staged = Stage(path, contents);
+
+        try
+        {
+            File.Move(staged, Path.GetFullPath(path));
+        }
+        catch
+        {
+            Discard(staged);
+
+            throw;
+        }
+    }
+
     public static string Stage(string path, string contents)
     {
         string target = Path.GetFullPath(path);

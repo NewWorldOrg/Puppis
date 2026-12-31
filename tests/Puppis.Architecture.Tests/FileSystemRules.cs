@@ -25,6 +25,13 @@ public static partial class FileSystemRules
             .ToArray();
     }
 
+    public static IReadOnlyList<string> FilesThatSay(string directory, string said)
+        => Scanned(directory)
+            .Where(file => file.Source.Contains(said, StringComparison.Ordinal))
+            .Select(file => file.Relative)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
     private static string Squeezed(string matched) => Spaces().Replace(matched, string.Empty);
 
     private static IEnumerable<SourceFile> Scanned(string directory)

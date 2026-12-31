@@ -1,4 +1,5 @@
 using Puppis.Contracts;
+using Puppis.Driver.Ipc;
 
 namespace Puppis.Driver.Recording;
 
@@ -21,6 +22,7 @@ public sealed class RecordingWriter : IRecordingWriter
     public const long FlushInterval = 64L * 1024 * 1024;
 
     private readonly FileStream stream;
+    private readonly string opened;
     private readonly long flushEvery;
     private readonly long openedAt;
 
@@ -31,26 +33,42 @@ public sealed class RecordingWriter : IRecordingWriter
     public RecordingWriter(
         string recordingsDirectory,
         string recordingId,
-        long flushEvery = FlushInterval
+        long flushEvery = FlushInterval,
+        string? through = null
     )
     {
         this.flushEvery = flushEvery;
         Path = System.IO.Path.Combine(recordingsDirectory, RecordingFile.Of(recordingId));
-        FileInfo before = new(Path);
-        AppendedAfter = before.Exists && before.Length > 0
-            ? new DateTimeOffset(before.LastWriteTimeUtc, TimeSpan.Zero)
-            : null;
+
+        string? reached = through is null
+            ? null
+            : System.IO.Path.Combine(through, RecordingFile.Of(recordingId));
+        using UnixFile.PinnedEntry? pinned = reached is null ? null : UnixFile.Pin(reached);
+
+        opened = pinned?.Kind switch
+        {
+            null => Path,
+            UnixEntryKind.Missing => reached!,
+            UnixEntryKind.RegularFile => pinned.Path,
+            _ => throw new IOException(
+                $"What stands under the name '{RecordingFile.Of(recordingId)}' on the disk is not an ordinary file, so nothing is written through it."
+            ),
+        };
+
         stream = new FileStream(
-            Path,
+            opened,
             new FileStreamOptions
             {
-                Mode = FileMode.Append,
+                Mode = pinned is { Kind: UnixEntryKind.Missing } ? FileMode.CreateNew : FileMode.Append,
                 Access = FileAccess.Write,
                 Share = FileShare.Read,
                 BufferSize = 0,
             }
         );
         openedAt = stream.Length;
+        AppendedAfter = openedAt > 0
+            ? new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero)
+            : null;
     }
 
     public string Path { get; }
@@ -110,7 +128,7 @@ public sealed class RecordingWriter : IRecordingWriter
     private IOException WithoutTheDirectory(IOException error) =>
         new(
             error.Message.Replace(
-                Path,
+                opened,
                 System.IO.Path.GetFileName(Path),
                 StringComparison.Ordinal
             ),

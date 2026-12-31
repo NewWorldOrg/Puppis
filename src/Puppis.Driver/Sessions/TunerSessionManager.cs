@@ -8,6 +8,7 @@ using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Events;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Recording;
@@ -34,7 +35,8 @@ public sealed class TunerSessionManager(
     TimeSpan? openLimit = null,
     ReceptionBook? reception = null,
     TimeSpan? measurementStopLimit = null,
-    TableMemory? serviceTables = null
+    TableMemory? serviceTables = null,
+    RecordingDisks? disks = null
 ) : IHostedService
 {
     public const int RetainedSessions = 64;
@@ -55,6 +57,7 @@ public sealed class TunerSessionManager(
         DvbTunerSettings.Default.BytePatience + TimeSpan.FromSeconds(3);
 
     private readonly TableMemory tables = serviceTables ?? new TableMemory();
+    private readonly RecordingDisks places = disks ?? new RecordingDisks(configuration);
 
     private readonly ConcurrentDictionary<SessionId, TunerSession> sessions = [];
     private readonly ConcurrentDictionary<SessionId, TaskCompletionSource> starting = [];
@@ -74,6 +77,7 @@ public sealed class TunerSessionManager(
     private readonly ConcurrentQueue<TunerSession> ended = new();
     private readonly ConcurrentDictionary<SessionId, TuningKey> tunings = [];
     private readonly ConcurrentDictionary<string, SessionId> writing = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> aboutToWrite = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TuningKey>> tuneFailures = new(StringComparer.Ordinal);
     private readonly Lock streakGate = new();
     private readonly TimeSpan drainCap = TimeSpan.FromHours(
@@ -103,6 +107,16 @@ public sealed class TunerSessionManager(
     private RecordingProgressNotifier? progress;
 
     public IReadOnlyCollection<TunerSession> Sessions => [.. sessions.Values];
+
+    public event Action<string>? RecordingAsked;
+
+    public bool IsRecordingOn(string outputRoot) =>
+        aboutToWrite.GetValueOrDefault(outputRoot) > 0
+        || sessions.Values.Any(session =>
+            session.Purpose is SessionPurpose.Recording
+            && session.State is not (SessionState.Stopped or SessionState.Failed)
+            && string.Equals(session.OutputRoot, outputRoot, StringComparison.Ordinal)
+        );
 
     public IReadOnlyCollection<TunerSession> Recent => [.. ended];
 
@@ -398,6 +412,8 @@ public sealed class TunerSessionManager(
             return outputRefusal;
         }
 
+        using IDisposable? writingSoon = directory is null ? null : AboutToWriteOn(request.OutputRoot!);
+
         if (!TryDeclaredDevices(request, out PoolRequest? asking, out SessionStart? deviceRefusal))
         {
             return deviceRefusal;
@@ -677,6 +693,27 @@ public sealed class TunerSessionManager(
         return latest;
     }
 
+    private WritingSoon AboutToWriteOn(string outputRoot)
+    {
+        aboutToWrite.AddOrUpdate(outputRoot, 1, (_, asked) => asked + 1);
+        RecordingAsked?.Invoke(outputRoot);
+
+        return new WritingSoon(this, outputRoot);
+    }
+
+    private sealed class WritingSoon(TunerSessionManager manager, string outputRoot) : IDisposable
+    {
+        private int let;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref let, 1) is 0)
+            {
+                manager.aboutToWrite.AddOrUpdate(outputRoot, 0, (_, asked) => asked - 1);
+            }
+        }
+    }
+
     private bool TryResolveOutput(
         StartSessionRequest request,
         out string? directory,
@@ -691,17 +728,26 @@ public sealed class TunerSessionManager(
             return true;
         }
 
-        if (configuration.TryResolveOutputRoot(request.OutputRoot, out string? resolved))
+        bool onAFoundDisk = !configuration.TryResolveOutputRoot(request.OutputRoot, out _);
+
+        if (onAFoundDisk && places.MeasurementIsOverdue(request.OutputRoot))
+        {
+            refusal = SessionStart.Refused(
+                SessionRefusal.OutputUnavailable,
+                $"The disk behind the output root '{request.OutputRoot}' has not yet answered how much room it has, so nothing is started on it until it does."
+            );
+
+            return false;
+        }
+
+        if (places.TryResolve(request.OutputRoot, out string? resolved))
         {
             directory = resolved;
 
             return true;
         }
 
-        string declared = string.Join(
-            ", ",
-            (configuration.OutputRoots ?? []).Select(root => root.Name)
-        );
+        string declared = string.Join(", ", places.Names);
 
         refusal = SessionStart.Refused(
             SessionRefusal.UnknownOutputRoot,
@@ -1670,7 +1716,7 @@ public sealed class TunerSessionManager(
         SessionId holder = HolderOf(recordingId);
 
         return holder.IsUnset
-            ? $"The recording '{recordingId}' is being thrown away, so nothing may start writing to it."
+            ? $"The recording '{recordingId}' is being thrown away or moved to another disk, so nothing may start writing to it."
             : $"The session '{holder}' is already writing the recording '{recordingId}'; a second one would split it across two files and leave one of them an orphan.";
     }
 
@@ -1704,9 +1750,28 @@ public sealed class TunerSessionManager(
     {
         writer = null;
 
+        using HeldRoom? held = places.HoldTheRoomOf(outputRoot, directory);
+
+        if (held is null)
+        {
+            claim.Leave();
+
+            logger.LogError(
+                "The disk behind output root {OutputRoot} is no longer the one that carried that name, so the recording {RecordingId} for {SessionId} was not opened on it.",
+                outputRoot,
+                recordingId,
+                sessionId.Value
+            );
+
+            return SessionStart.Refused(
+                SessionRefusal.OutputUnavailable,
+                $"The disk behind the output root '{outputRoot}' is no longer the one that carried that name, so the recording '{recordingId}' is not started on it."
+            );
+        }
+
         try
         {
-            writer = writerFactory.Open(directory, recordingId);
+            writer = writerFactory.Open(directory, recordingId, held.Through);
 
             return null;
         }

@@ -111,12 +111,17 @@ invariant, not every way, and its self-check states what walks past it.
   recording a session is writing, and a file whose size or last write is no longer
   the one it was handed, which it reads again just before it unlinks. A rule lists
   every way the source tree can change what is on disk, file and way together, so
-  one more way in one file is seen; the recording writer, the atomic file
-  writer, which puts the ledger beside the configuration and the reception records
-  in the state directory, and the log file, which keeps in the state directory the
-  lines the app has not read yet, are the only places that open a file for
-  writing, and the two erasers are the only places that delete under an output
-  root.
+  one more way in one file is seen; the recording writer, the mover, which writes
+  the copy of a recording being moved under another name, the atomic file
+  writer, which puts the ledger beside the configuration, the reception records
+  in the state directory and the mark in the folder made on a disk that was
+  found, the log file, which keeps in the state directory the lines the app has
+  not read yet, and the write probe, which puts one file under a name of its own
+  in an output root to learn whether it can be written, are the only places that
+  open a file for writing, and the two erasers, the mover, which removes only the
+  copy it wrote or the source it was asked to remove and puts that copy in place
+  by a rename, and the write probe, which removes only probes, are the only
+  places that delete under an output root.
 - **The recording and the count come from the same chunk.** The session's read
   loop hands each chunk to the writer and then to the counter, because a second
   pipeline over the same stream puts its own back pressure on the read the

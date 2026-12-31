@@ -116,6 +116,7 @@ public sealed class WireStabilityTests
         "freeBytes",
         "totalBytes",
         "writable",
+        "folder",
     ];
 
     private static readonly string[] EndpointsTheFrontendReaches =
@@ -617,20 +618,32 @@ public sealed class WireStabilityTests
     [Fact]
     public void AskingWhichCardAnsweredTakesItsPlaceAfterEverythingThatCameBefore()
     {
-        Assert.Equal("/conditional-access-card", DriverEndpoints.All[^3]);
-        Assert.Equal(EndpointsTheFrontendReaches.Length + 9, DriverEndpoints.All.Count);
+        Assert.Equal("/conditional-access-card", DriverEndpoints.All[EndpointsTheFrontendReaches.Length + 6]);
     }
 
     [Fact]
     public void AskingAfterTheReaderTakesItsPlaceAfterAskingWhichCardAnswered()
     {
-        Assert.Equal("/card-reader", DriverEndpoints.All[^2]);
+        Assert.Equal("/card-reader", DriverEndpoints.All[EndpointsTheFrontendReaches.Length + 7]);
     }
 
     [Fact]
     public void AskingForTheDriversLinesTakesItsPlaceAfterAskingAfterTheReader()
     {
-        Assert.Equal("/logs", DriverEndpoints.All[^1]);
+        Assert.Equal("/logs", DriverEndpoints.All[EndpointsTheFrontendReaches.Length + 8]);
+    }
+
+    [Fact]
+    public void AskingAboutTheDisksTakesItsPlaceAfterAskingForTheDriversLines()
+    {
+        Assert.Equal("/disks", DriverEndpoints.All[EndpointsTheFrontendReaches.Length + 9]);
+    }
+
+    [Fact]
+    public void AskingForARecordingToMoveTakesItsPlaceAfterAskingAboutTheDisks()
+    {
+        Assert.Equal("/moves", DriverEndpoints.All[^1]);
+        Assert.Equal(EndpointsTheFrontendReaches.Length + 11, DriverEndpoints.All.Count);
     }
 
     [Fact]
