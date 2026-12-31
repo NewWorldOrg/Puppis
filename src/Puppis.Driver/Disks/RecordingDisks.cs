@@ -157,18 +157,14 @@ public sealed class RecordingDisks(
 
     public async Task LookAsync(CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<FoundDisk> found = Found();
+        IReadOnlyList<FoundDisk> found = FoundForgettingTheRest();
 
-        Forget(found);
-
-        await Settled([.. found.Select(Surveyed)], StorageWait, cancellationToken);
+        await SettledAsync([.. found.Select(Surveyed)], StorageWait, cancellationToken);
     }
 
     public async Task<IReadOnlyList<StorageRootDto>> StorageAsync(CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<FoundDisk> found = Found();
-
-        Forget(found);
+        IReadOnlyList<FoundDisk> found = FoundForgettingTheRest();
 
         (OutputRootSettings Root, Running Survey)[] declared =
         [
@@ -179,7 +175,7 @@ public sealed class RecordingDisks(
             .. found.Where(disk => disk.Problem is null).Select(disk => (disk, Surveyed(disk))),
         ];
 
-        await Settled(
+        await SettledAsync(
             [.. declared.Select(asked => asked.Survey), .. disks.Select(asked => asked.Survey)],
             StorageWait,
             cancellationToken
@@ -199,13 +195,11 @@ public sealed class RecordingDisks(
 
     public async Task<IReadOnlyList<StorageDiskDto>> DisksAsync(CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<FoundDisk> found = Found();
-
-        Forget(found);
+        IReadOnlyList<FoundDisk> found = FoundForgettingTheRest();
 
         (FoundDisk Disk, Running Survey)[] asked = [.. found.Select(disk => (disk, Surveyed(disk)))];
 
-        await Settled([.. asked.Select(one => one.Survey)], DisksWait, cancellationToken);
+        await SettledAsync([.. asked.Select(one => one.Survey)], DisksWait, cancellationToken);
 
         lock (gate)
         {
@@ -250,7 +244,21 @@ public sealed class RecordingDisks(
         }
     }
 
-    public IReadOnlyList<FoundDisk> Found()
+    public IReadOnlyList<FoundDisk> Found() => Seen() ?? [];
+
+    private IReadOnlyList<FoundDisk> FoundForgettingTheRest()
+    {
+        if (Seen() is not { } found)
+        {
+            return [];
+        }
+
+        Forget(found);
+
+        return found;
+    }
+
+    private IReadOnlyList<FoundDisk>? Seen()
     {
         try
         {
@@ -260,18 +268,16 @@ public sealed class RecordingDisks(
         {
             log.LogWarning(
                 failure,
-                "The table of mounts could not be read, so no disk beside the declared output roots is seen."
+                "The table of mounts could not be read, so no disk beside the declared output roots is seen this time and what is remembered of the others is kept."
             );
 
-            return [];
+            return null;
         }
     }
 
     private async Task<DiskPreparation> PrepareAloneAsync(string? folder, CancellationToken cancellationToken)
     {
-        IReadOnlyList<FoundDisk> found = Found();
-
-        Forget(found);
+        IReadOnlyList<FoundDisk> found = FoundForgettingTheRest();
 
         if (found.FirstOrDefault(disk => IsCalled(disk.Folder, folder)) is not { } disk)
         {
@@ -283,7 +289,7 @@ public sealed class RecordingDisks(
 
         Running survey = Surveyed(disk);
 
-        await Settled([survey], DisksWait, cancellationToken);
+        await SettledAsync([survey], DisksWait, cancellationToken);
 
         StorageDiskDto seen;
 
@@ -460,7 +466,7 @@ public sealed class RecordingDisks(
         }
     }
 
-    private async Task Settled(Running[] surveys, TimeSpan limit, CancellationToken cancellationToken)
+    private async Task SettledAsync(Running[] surveys, TimeSpan limit, CancellationToken cancellationToken)
     {
         DateTimeOffset now = time.GetUtcNow();
         Task[] stillInTime = [.. surveys.Where(survey => now - survey.StartedAt < limit).Select(survey => survey.Work)];

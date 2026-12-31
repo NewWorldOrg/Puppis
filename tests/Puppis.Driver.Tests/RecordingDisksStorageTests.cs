@@ -394,16 +394,73 @@ public sealed class RecordingDisksStorageTests
         Assert.All(roots, root => Assert.True(root.Writable));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ARecordingIsRefusedAtOnceOnAPlaceWhoseMeasurementHasNotFinished(bool onADisk)
+    [Fact]
+    public async Task ATableOfMountsThatCannotBeReadOnceDoesNotMakeTheDisksForgotten()
     {
         using var bench = new DiskBench();
-        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
-        string held = onADisk ? room : bench.Recordings;
-        string name = onADisk ? "alpha-4e5f6a7b" : "primary";
-        string other = onADisk ? "primary" : "alpha-4e5f6a7b";
+
+        bench.Marked("alpha", "alpha-4e5f6a7b");
+
+        var table = new SometimesUnreadable(bench.Table);
+        var disks = new RecordingDisks(bench.Configuration, table, room: bench.Room, clock: bench.Clock);
+
+        await Soon(disks.StorageAsync());
+        table.Unreadable = true;
+        await Soon(disks.StorageAsync());
+        await Soon(disks.DisksAsync());
+        await disks.LookAsync().WaitAsync(Patience);
+
+        Assert.True(disks.TryResolve("alpha-4e5f6a7b", out _));
+        Assert.Contains("alpha-4e5f6a7b", disks.Names);
+
+        table.Unreadable = false;
+
+        Assert.Contains(await Soon(disks.StorageAsync()), root => root.Folder is "alpha");
+    }
+
+    [Fact]
+    public async Task ARecordingStartsOnADeclaredRootWhoseMeasurementHasNotFinished()
+    {
+        using var bench = new DiskBench();
+        RecordingDisks disks = bench.Disks();
+        var manager = new TunerSessionManager(
+            bench.Configuration,
+            new CountingTunerDeviceFactory(),
+            bench.Clock,
+            NullLogger<TunerSessionManager>.Instance,
+            disks: disks
+        );
+
+        await Soon(disks.StorageAsync());
+        bench.Room.Hold(bench.Recordings);
+
+        Task<IReadOnlyList<StorageRootDto>> asked = disks.StorageAsync();
+
+        bench.LetTheLimitPass(disks, asked, TimeSpan.FromSeconds(3));
+        await Soon(asked);
+
+        Assert.True(disks.MeasurementIsOverdue("primary"));
+
+        SessionStart started = await Soon(
+            manager.BeginAsync(DriverUnderTest.Recording("slow-root", bench.Clock.GetUtcNow().AddMinutes(5), "primary", "kept-1"))
+        );
+
+        Assert.True(started.TryGetSession(out TunerSession? session));
+        Assert.True(File.Exists(Path.Combine(bench.Recordings, RecordingFile.Of("kept-1"))));
+        session.Stop();
+        session.WaitForEnd(Patience);
+
+        bench.Room.Release(bench.Recordings);
+        Eventually(() => !disks.MeasurementIsOverdue("primary"), "The measurement never ended.");
+    }
+
+    [Fact]
+    public async Task ARecordingIsRefusedAtOnceOnADiskWhoseMeasurementHasNotFinished()
+    {
+        using var bench = new DiskBench();
+        string held = bench.Marked("alpha", "alpha-4e5f6a7b");
+        string name = "alpha-4e5f6a7b";
+        string other = "primary";
         RecordingDisks disks = bench.Disks();
         var factory = new CountingTunerDeviceFactory();
         var manager = new TunerSessionManager(
@@ -450,6 +507,14 @@ public sealed class RecordingDisksStorageTests
         Assert.True(File.Exists(Path.Combine(held, RecordingFile.Of("kept-1"))));
         session.Stop();
         session.WaitForEnd(Patience);
+    }
+
+    private sealed class SometimesUnreadable(IMountTable table) : IMountTable
+    {
+        public bool Unreadable { get; set; }
+
+        public string Read() =>
+            Unreadable ? throw new IOException("The table of mounts is not read just now.") : table.Read();
     }
 
     private sealed class CountingTunerDeviceFactory : ITunerDeviceFactory
