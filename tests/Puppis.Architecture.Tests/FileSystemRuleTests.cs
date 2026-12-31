@@ -90,7 +90,7 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
-    public void TheDriverReachesNativeCodeForTheCardReaderTheTunerTheUsbHostTheSocketFileAndTheCopyOfAMovedRecordingOnly()
+    public void TheDriverReachesNativeCodeForTheCardReaderTheTunerTheUsbHostTheSocketFileTheCopyOfAMovedRecordingAndTheMarkOfADiskOnly()
     {
         Assert.Equal(
             [
@@ -153,6 +153,12 @@ public sealed class FileSystemRuleTests
     private static string Body(string source, string method)
     {
         int from = source.IndexOf($"public static void {method}(", StringComparison.Ordinal);
+
+        if (from < 0)
+        {
+            from = source.IndexOf($"public {method}(", StringComparison.Ordinal);
+        }
+
         int to = source.IndexOf("\n    }\n", from, StringComparison.Ordinal);
 
         return source[from..to];
@@ -204,6 +210,67 @@ public sealed class FileSystemRuleTests
                 .Select(line => line.Trim())
                 .Where(line => line.StartsWith("File.Move(", StringComparison.Ordinal))
                 .ToArray());
+    }
+
+    private static string Driver(params string[] path) =>
+        File.ReadAllText(Path.Combine([RepositoryLayout.SourceDirectory, "Puppis.Driver", .. path]));
+
+    private static void ComesBefore(string source, string first, string then)
+    {
+        int asked = source.IndexOf(first, StringComparison.Ordinal);
+        int touched = source.IndexOf(then, StringComparison.Ordinal);
+
+        Assert.True(asked >= 0, $"'{first}' is not there.");
+        Assert.True(touched > asked, $"'{then}' does not come after '{first}'.");
+        Assert.Equal(touched, source.LastIndexOf(then, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WhoeverTurnsTheNameOfADiskIntoAFolderAsksAgainWhetherItIsStillThatDiskBeforeItChangesAnythingThere()
+    {
+        string eraser = Driver("Recording", "RecordingEraser.cs");
+        string stray = Driver("Recording", "StrayFileEraser.cs");
+        string sessions = Driver("Sessions", "TunerSessionManager.cs");
+
+        Assert.Equal(
+            [
+                "/Puppis.Driver/Disks/RecordingDisks.cs",
+                "/Puppis.Driver/Recording/RecordingEraser.cs",
+                "/Puppis.Driver/Recording/RecordingMover.cs",
+                "/Puppis.Driver/Recording/StrayFileEraser.cs",
+                "/Puppis.Driver/Sessions/TunerSessionManager.cs",
+            ],
+            FileSystemRules.FilesThatSay(RepositoryLayout.SourceDirectory, "TryResolve("));
+        Assert.DoesNotContain("rooms.", Body(Driver("Disks", "RecordingDisks.cs"), "bool TryResolve"), StringComparison.Ordinal);
+        ComesBefore(eraser, "OutputRoom.Replaced(disks, room, outputRoot!)", "File.Delete(");
+        ComesBefore(stray, "OutputRoom.Replaced(disks, room, request.OutputRoot)", "File.Delete(");
+        ComesBefore(sessions, "if (!places.IsStillTheRoomOf(outputRoot, directory))", "writerFactory.Open(");
+        Assert.Contains(
+            "return disks.IsStillTheRoomOf(outputRoot, room)",
+            Driver("Recording", "OutputRoom.cs"),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AMoveAsksWhetherBothDisksAreStillTheOnesBeforeItCreatesPutsInPlaceOrRemovesAnything()
+    {
+        string source = Driver("Recording", "RecordingMover.cs");
+        string copy = source[source.IndexOf("private void Copy(", StringComparison.Ordinal)..source.IndexOf("private bool Lost(", StringComparison.Ordinal)];
+        string[] asked = copy.Split("if (Lost(move, from, to))");
+
+        Assert.Equal(3, asked.Length);
+        Assert.DoesNotContain("Transfer(", asked[0], StringComparison.Ordinal);
+        Assert.Contains("Transfer(move, source, temporary);", asked[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("File.Move(", asked[1], StringComparison.Ordinal);
+        Assert.Contains("File.Move(temporary, target, overwrite: true);", asked[2], StringComparison.Ordinal);
+        ComesBefore(source, "Replaced(from, to, source, target)", "opener.Remove(kept.FullName);");
+        ComesBefore(source, "Replaced(request.From, request.To, from, to)", "SweepIn(to, request.To);");
+        ComesBefore(
+            source,
+            "if (!disks.IsStillTheRoomOf(outputRoot, Path.GetDirectoryName(temporary)!))",
+            "logger.LogWarning(failure, \"What was copied of a recording being moved could not be removed.\");");
+        Assert.Contains("&& disks.IsStillTheRoomOf(name, directory)", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("opener.Remove(leftover", source, StringComparison.Ordinal);
     }
 
     [Fact]
