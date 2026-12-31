@@ -399,6 +399,64 @@ public sealed class RecordingMoverTests
         Assert.Null(new FileInfo(Kept(bench.To, "k-1")).LinkTarget);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TwoOutputRootsThatReachOneFolderHaveNothingToMoveBetweenThem(bool throughALink)
+    {
+        await using MoveBench bench = await MoveBench.Start(
+            arrange: disks => disks.AnotherNameForTheRecordings("alias", throughALink)
+        );
+        byte[] written = bench.Holding("k-1");
+
+        MoveAnswer refused = await bench.Begin("k-1", to: "alias");
+
+        Assert.Equal(MoveRefusal.Rejected, refused.Refusal);
+        Assert.Null(refused.Move);
+        Assert.Empty(bench.Mover.Moves);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheOneFileOfARecordingIsNotRemovedAsTheSourceOfAMoveBetweenTwoNamesOfOneFolder(
+        bool throughALink
+    )
+    {
+        await using MoveBench bench = await MoveBench.Start(
+            arrange: disks => disks.AnotherNameForTheRecordings("alias", throughALink)
+        );
+        byte[] written = bench.Holding("k-1");
+
+        SourceErasure refused = bench.Mover.EraseSource("k-1", "primary", "alias");
+
+        Assert.Equal(MoveRefusal.Rejected, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task ARecordingLinkedUnderBothOutputRootsKeepsBothOfItsNames()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        File.CreateHardLink(Kept(bench.To, "k-1"), Kept(bench.From, "k-1"));
+
+        MoveAnswer refused = await bench.Begin("k-1");
+        SourceErasure kept = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.Rejected, refused.Refusal);
+        Assert.Equal(MoveRefusal.Rejected, kept.Refusal);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+    }
+
     [Fact]
     public async Task ARecordingWithNoFileWhereItIsSaidToBeIsMissing()
     {

@@ -35,6 +35,9 @@ public static partial class UnixFile
     private const uint SocketFileType = 0xC000;
     private const uint PermissionMask = 0x0FFF;
 
+    private const int DeviceAt = 0;
+    private const int InodeAt = 8;
+
     private const uint LeaveTheOwnerAlone = uint.MaxValue;
 
     private const int NoSuchEntry = 2;
@@ -94,6 +97,16 @@ public static partial class UnixFile
         return false;
     }
 
+    public static bool IsTheSameEntry(string one, string other)
+    {
+        if (Identity(one) is not { } first || Identity(other) is not { } second)
+        {
+            return false;
+        }
+
+        return first == second;
+    }
+
     public static bool ForgetCached(SafeFileHandle file) => Advise(file, 0, 0, AdviseNotNeeded) is 0;
 
     public static int SyncDirectory(string path)
@@ -117,6 +130,15 @@ public static partial class UnixFile
 
     public static string Octal(UnixFileMode permissions) =>
         Convert.ToString((int)permissions, 8).PadLeft(4, '0');
+
+    private static (ulong Device, ulong Inode)? Identity(string path)
+    {
+        byte[] buffer = new byte[StatBufferSize];
+
+        return TryFieldOffsets(out _, out _, out _) && Stat(path, buffer) is 0
+            ? (BitConverter.ToUInt64(buffer, DeviceAt), BitConverter.ToUInt64(buffer, InodeAt))
+            : null;
+    }
 
     private static bool ReadsBackTheSamePermissions(string path, UnixFileMode permissions)
     {

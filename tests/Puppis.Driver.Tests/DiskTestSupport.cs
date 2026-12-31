@@ -150,10 +150,12 @@ public sealed class DiskBench : IDisposable
 
     public SteppedTimeProvider Clock { get; } = new(new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero));
 
+    public List<OutputRootSettings> MoreRoots { get; } = [];
+
     public DriverConfiguration Configuration =>
         new(
             Path.Combine(Root, "driver.sock"),
-            [new OutputRootSettings("primary", Recordings)],
+            [new OutputRootSettings("primary", Recordings), .. MoreRoots],
             6,
             new TunerSettings(TunerBackend.Fake),
             [new DeviceSettings("fake-terrestrial", DeviceKind.Terrestrial)],
@@ -182,6 +184,15 @@ public sealed class DiskBench : IDisposable
             ),
             "Nothing gave up however far the clock was moved."
         );
+
+    public void AnotherNameForTheRecordings(string name, bool throughALink)
+    {
+        string path = throughALink
+            ? Directory.CreateSymbolicLink(Path.Combine(Root, name), Recordings).FullName
+            : Recordings;
+
+        MoreRoots.Add(new OutputRootSettings(name, path));
+    }
 
     public string PlainFolder(string folder) => Directory.CreateDirectory(Path.Combine(Folder, folder)).FullName;
 
@@ -217,7 +228,7 @@ public sealed class DiskBench : IDisposable
             reshape: given => given with
             {
                 DisksFolder = Folder,
-                OutputRoots = [new OutputRootSettings("primary", Recordings)],
+                OutputRoots = [new OutputRootSettings("primary", Recordings), .. MoreRoots],
             },
             reshapeServices: services =>
             {

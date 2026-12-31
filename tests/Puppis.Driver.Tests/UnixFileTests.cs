@@ -124,6 +124,50 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public void AFolderAndALinkToItAreOneEntry()
+    {
+        string folder = Directory.CreateDirectory(At("folder")).FullName;
+        string link = Directory.CreateSymbolicLink(At("link"), folder).FullName;
+
+        Assert.True(UnixFile.IsTheSameEntry(folder, link));
+        Assert.True(UnixFile.IsTheSameEntry(folder, folder + "/"));
+        Assert.True(UnixFile.IsTheSameEntry(folder, Path.Combine(folder, "..", "folder")));
+    }
+
+    [Fact]
+    public void AFileReachedThroughTwoNamesOfItsFolderIsOneEntry()
+    {
+        string folder = Directory.CreateDirectory(At("folder")).FullName;
+        string link = Directory.CreateSymbolicLink(At("link"), folder).FullName;
+
+        File.WriteAllText(Path.Combine(folder, "file"), "x");
+
+        Assert.True(UnixFile.IsTheSameEntry(Path.Combine(folder, "file"), Path.Combine(link, "file")));
+    }
+
+    [Fact]
+    public void TwoFoldersAndTwoFilesWithTheSameContentAreNotOneEntry()
+    {
+        string one = Directory.CreateDirectory(At("one")).FullName;
+        string other = Directory.CreateDirectory(At("other")).FullName;
+
+        File.WriteAllText(Path.Combine(one, "file"), "x");
+        File.WriteAllText(Path.Combine(other, "file"), "x");
+
+        Assert.False(UnixFile.IsTheSameEntry(one, other));
+        Assert.False(UnixFile.IsTheSameEntry(Path.Combine(one, "file"), Path.Combine(other, "file")));
+    }
+
+    [Fact]
+    public void APathWithNothingOnItIsTheSameEntryAsNothingElse()
+    {
+        string folder = Directory.CreateDirectory(At("folder")).FullName;
+
+        Assert.False(UnixFile.IsTheSameEntry(folder, At("absent")));
+        Assert.False(UnixFile.IsTheSameEntry(At("absent"), At("gone")));
+    }
+
+    [Fact]
     public void AFolderIsFlushedToDisk()
     {
         File.WriteAllText(At("file"), "x");

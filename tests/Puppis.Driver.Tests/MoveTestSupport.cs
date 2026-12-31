@@ -76,8 +76,9 @@ public sealed class MoveBench : IAsyncDisposable
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
-    private MoveBench(MovePace pace, IMoveFiles? files)
+    private MoveBench(MovePace pace, IMoveFiles? files, Action<DiskBench>? arrange)
     {
+        arrange?.Invoke(Disks);
         To = Disks.Marked("shelf", Shelf);
         Third = Disks.Marked("spare", Spare);
         Places = Disks.Disks();
@@ -115,9 +116,13 @@ public sealed class MoveBench : IAsyncDisposable
 
     public SteppedTimeProvider Clock => Disks.Clock;
 
-    public static async Task<MoveBench> Start(MovePace? pace = null, IMoveFiles? files = null)
+    public static async Task<MoveBench> Start(
+        MovePace? pace = null,
+        IMoveFiles? files = null,
+        Action<DiskBench>? arrange = null
+    )
     {
-        var bench = new MoveBench(pace ?? Tiny, files);
+        var bench = new MoveBench(pace ?? Tiny, files, arrange);
 
         await bench.Places.LookAsync().WaitAsync(Patience);
         await bench.Mover.StartAsync(CancellationToken.None).WaitAsync(Patience);

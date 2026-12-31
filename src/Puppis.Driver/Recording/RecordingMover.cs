@@ -257,6 +257,15 @@ public sealed class RecordingMover(
             );
         }
 
+        if (UnixFile.IsTheSameEntry(kept.FullName, placed.FullName))
+        {
+            return new SourceErasure(
+                MoveRefusal.Rejected,
+                $"What output roots '{from}' and '{to}' hold of recording '{recordingId}' is one file under two "
+                    + "names, so removing it under one would remove it under both, and it stays where it is."
+            );
+        }
+
         opener.Remove(kept.FullName);
         logger.LogInformation(
             "The file of recording {RecordingId} under output root {From} was removed, now that it is in place under {To}.",
@@ -361,6 +370,15 @@ public sealed class RecordingMover(
                 MoveRefusal.TargetHoldsAnotherFile,
                 request,
                 $"'{request.To}' already holds something else under that name, which is left as it is"
+            );
+        }
+
+        if (UnixFile.IsTheSameEntry(kept.FullName, target))
+        {
+            return Refused(
+                MoveRefusal.Rejected,
+                request,
+                "the two hold one and the same file under two names, so there is nowhere to move it to"
             );
         }
 
