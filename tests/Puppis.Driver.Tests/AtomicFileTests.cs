@@ -91,6 +91,26 @@ public sealed class AtomicFileTests : IDisposable
     }
 
     [Fact]
+    public void AFileCreatedNewHoldsTheContentAndLeavesNothingElseBeside()
+    {
+        string fresh = Path.Combine(root, "fresh.json");
+
+        AtomicFile.CreateNew(fresh, After);
+
+        Assert.Equal(Encoding.UTF8.GetBytes(After), File.ReadAllBytes(fresh));
+        Assert.Equal([target, fresh], Directory.EnumerateFiles(root).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void CreatingAFileWhereOneAlreadyIsFailsAndLeavesThatOneAsItWas()
+    {
+        Assert.ThrowsAny<IOException>(() => AtomicFile.CreateNew(target, After));
+
+        Assert.Equal(Before, File.ReadAllText(target));
+        Assert.Equal([target], Directory.EnumerateFiles(root));
+    }
+
+    [Fact]
     public void ReplacingAFileThatIsNotThereYetCreatesIt()
     {
         string fresh = Path.Combine(root, "fresh.json");

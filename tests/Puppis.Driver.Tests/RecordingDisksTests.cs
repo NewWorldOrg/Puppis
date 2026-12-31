@@ -52,6 +52,29 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
+    public async Task ADiskWhoseMarkCouldNotBeSeenForAMomentKeepsTheNameItHas()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        DiskMarker.Write(disk, "alpha-0a1b2c3d");
+        bench.Room.MissTheMarkOn(disk);
+
+        RecordingDisks disks = bench.Disks();
+        DiskPreparation unseen = await disks.PrepareAsync("alpha");
+
+        bench.Room.SeeTheMarkOn(disk);
+
+        DiskPreparation seen = await disks.PrepareAsync("alpha");
+
+        Assert.Equal(DiskPreparationRefusal.NotWritable, unseen.Refusal);
+        Assert.Equal("alpha-0a1b2c3d\n", File.ReadAllText(MarkOn(disk)));
+        Assert.Equal(DiskPreparationRefusal.None, seen.Refusal);
+        Assert.Equal("alpha-0a1b2c3d", seen.Name);
+        Assert.Equal([".carina-disk"], Directory.GetFileSystemEntries(Path.Combine(disk, "carina")).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public async Task PreparingCarriesOnFromAFolderAnEarlierAttemptLeftBehind()
     {
         using var bench = new DiskBench();

@@ -18,7 +18,6 @@ public sealed class FileSystemRuleTests
         "/Puppis.Driver/Descrambling/PcscLibrary.cs NativeLibrary",
         "/Puppis.Driver/Descrambling/SectionCollector.cs .CopyTo(",
         "/Puppis.Driver/Descrambling/TransportStreamDescrambler.cs .CopyTo(",
-        "/Puppis.Driver/Disks/DiskMarker.cs .Replace(",
         "/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory",
         "/Puppis.Driver/Ipc/DriverSocket.cs File.Delete",
         "/Puppis.Driver/Ipc/DriverSocket.cs File.SetUnixFileMode",
@@ -118,16 +117,45 @@ public sealed class FileSystemRuleTests
             "DiskMarker.cs"));
 
         Assert.Equal(
-            [
-                "/Puppis.Driver/Disks/DiskMarker.cs .Replace(",
-                "/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory",
-            ],
+            ["/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory"],
             Inventory.Where(entry => entry.StartsWith("/Puppis.Driver/Disks/", StringComparison.Ordinal)).ToArray());
         Assert.Contains("Directory.CreateDirectory(directory);", source, StringComparison.Ordinal);
-        Assert.Contains("AtomicFile.Replace(Path.Combine(directory, FileName), name + \"\\n\");", source, StringComparison.Ordinal);
-        Assert.Equal(
-            source.Split("AtomicFile.Replace(").Length,
-            source.Split(".Replace(").Length);
+        Assert.Contains("AtomicFile.CreateNew(Path.Combine(directory, FileName), name + \"\\n\");", source, StringComparison.Ordinal);
+        Assert.Equal(2, source.Split("AtomicFile.").Length);
+    }
+
+    [Fact]
+    public void TheMarkOfADiskIsPutThereWithoutReplacingOneAndBothFoldersAboveItAreFlushedAfterwards()
+    {
+        string marker = File.ReadAllText(Path.Combine(
+            RepositoryLayout.SourceDirectory,
+            "Puppis.Driver",
+            "Disks",
+            "DiskMarker.cs"));
+        string atomic = File.ReadAllText(Path.Combine(
+            RepositoryLayout.SourceDirectory,
+            "Puppis.Driver",
+            "Configuration",
+            "AtomicFile.cs"));
+        string[] written = marker
+            .Split('\n')
+            .Select(line => line.Trim())
+            .SkipWhile(line => !line.StartsWith("AtomicFile.CreateNew(", StringComparison.Ordinal))
+            .Skip(1)
+            .TakeWhile(line => line is not "}")
+            .ToArray();
+
+        Assert.Equal(["UnixFile.FlushDirectory(directory);", "UnixFile.FlushDirectory(mountPoint);"], written);
+        Assert.Contains("File.Move(staged, Path.GetFullPath(path));", Body(atomic, "CreateNew"), StringComparison.Ordinal);
+        Assert.DoesNotContain("overwrite", Body(atomic, "CreateNew"), StringComparison.Ordinal);
+    }
+
+    private static string Body(string source, string method)
+    {
+        int from = source.IndexOf($"public static void {method}(", StringComparison.Ordinal);
+        int to = source.IndexOf("\n    }\n", from, StringComparison.Ordinal);
+
+        return source[from..to];
     }
 
     [Fact]

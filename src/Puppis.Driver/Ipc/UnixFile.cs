@@ -47,6 +47,8 @@ public static partial class UnixFile
     private const int CloseOnExec = 0x80000;
     private const int AdviseNotNeeded = 4;
 
+    private static readonly int[] FoldersAreNotSyncedHere = [22, 38, 95];
+
     public static uint CurrentUserId() => GetUserId();
 
     public static uint CurrentGroupId() => GetGroupId();
@@ -125,6 +127,14 @@ public static partial class UnixFile
         finally
         {
             _ = Close(descriptor);
+        }
+    }
+
+    public static void FlushDirectory(string path)
+    {
+        if (SyncDirectory(path) is { } error and not 0 && !FoldersAreNotSyncedHere.Contains(error))
+        {
+            throw new IOException($"The folder '{path}' could not be flushed to disk (error {error}).");
         }
     }
 

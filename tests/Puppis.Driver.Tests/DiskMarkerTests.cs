@@ -57,6 +57,23 @@ public sealed partial class DiskMarkerTests
     }
 
     [Fact]
+    public void AMarkIsNeverWrittenOverOneThatIsAlreadyThere()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        DiskMarker.Write(disk, "alpha-0a1b2c3d");
+
+        Assert.ThrowsAny<IOException>(() => DiskMarker.Write(disk, "alpha-4e5f6a7b"));
+
+        Assert.Equal(DiskMark.Named("alpha-0a1b2c3d"), DiskMarker.Read(disk));
+        Assert.Equal(
+            [".carina-disk"],
+            Directory.GetFileSystemEntries(Path.Combine(disk, "carina")).Select(Path.GetFileName)
+        );
+    }
+
+    [Fact]
     public void WritingTheMarkMakesTheFolderAndTheOneLineFileInIt()
     {
         using var bench = new DiskBench();

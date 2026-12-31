@@ -100,8 +100,6 @@ public sealed class RecordingMover(
     private const int NoSpaceLeftOnDevice = 28;
     private const int QuotaExceeded = 122;
 
-    private static readonly int[] FoldersAreNotSyncedHere = [22, 38, 95];
-
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly MovePace step = pace ?? MovePace.Default;
     private readonly IDiskRoom rooms = room ?? new DiskRoom();
@@ -762,11 +760,7 @@ public sealed class RecordingMover(
 
     private void Place(Move move, string to, byte[] hash)
     {
-        if (UnixFile.SyncDirectory(to) is { } error and not 0 && !FoldersAreNotSyncedHere.Contains(error))
-        {
-            throw new IOException($"The folder the recording was put in could not be flushed to disk (error {error}).");
-        }
-
+        UnixFile.FlushDirectory(to);
         move.End(MoveStates.Placed, sha256: Convert.ToHexStringLower(hash));
         logger.LogInformation(
             "Recording {RecordingId} is in place under output root {To}; the file under {From} is untouched.",

@@ -59,6 +59,7 @@ public sealed class ScriptedDiskRoom : IDiskRoom
     private readonly ConcurrentDictionary<string, bool> broken = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> asked = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> probed = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> unseen = new(StringComparer.Ordinal);
 
     public int AskedAbout(string path) => asked.GetValueOrDefault(path);
 
@@ -78,11 +79,15 @@ public sealed class ScriptedDiskRoom : IDiskRoom
 
     public void Break(string path) => broken[path] = true;
 
+    public void MissTheMarkOn(string mountPoint) => unseen[mountPoint] = true;
+
+    public void SeeTheMarkOn(string mountPoint) => unseen.TryRemove(mountPoint, out _);
+
     public DiskMark Mark(string mountPoint)
     {
         Reach(mountPoint);
 
-        return real.Mark(mountPoint);
+        return unseen.ContainsKey(mountPoint) ? DiskMark.None : real.Mark(mountPoint);
     }
 
     public RoomReading Measure(string directory, bool probeWriting)

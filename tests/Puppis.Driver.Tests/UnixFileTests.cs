@@ -182,6 +182,20 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public void AFolderThatIsThereIsFlushedWithoutComplaint()
+    {
+        File.WriteAllText(At("file"), "x");
+
+        UnixFile.FlushDirectory(root);
+    }
+
+    [Fact]
+    public void AFolderThatCannotBeFlushedBecauseItIsNotThereIsAFailure()
+    {
+        Assert.ThrowsAny<IOException>(() => UnixFile.FlushDirectory(At("absent")));
+    }
+
+    [Fact]
     public void WhatWasWrittenToAFileIsLetGoFromTheCache()
     {
         using FileStream written = new(At("file"), FileMode.Create, FileAccess.Write);

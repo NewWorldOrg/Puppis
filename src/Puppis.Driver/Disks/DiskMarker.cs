@@ -1,5 +1,6 @@
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Ipc;
 
 namespace Puppis.Driver.Disks;
 
@@ -82,7 +83,9 @@ public static class DiskMarker
         string directory = DirectoryOn(mountPoint);
 
         Directory.CreateDirectory(directory);
-        AtomicFile.Replace(Path.Combine(directory, FileName), name + "\n");
+        AtomicFile.CreateNew(Path.Combine(directory, FileName), name + "\n");
+        UnixFile.FlushDirectory(directory);
+        UnixFile.FlushDirectory(mountPoint);
     }
 
     private static string? NameIn(string written)
