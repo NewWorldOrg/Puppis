@@ -209,10 +209,28 @@ public sealed class RecordingDisks(
         }
     }
 
-    public bool HoldsTheMark(string? name, string? path) =>
-        !configuration.TryResolveOutputRoot(name, out _)
-        && TryResolve(name, out _)
-        && IsCalled(DiskMarker.FileName, path);
+    public bool HoldsTheMark(string? name, string? path)
+    {
+        if (path is null || configuration.TryResolveOutputRoot(name, out _) || !TryResolve(name, out string? room))
+        {
+            return false;
+        }
+
+        try
+        {
+            return DiskMarker.IsANameOfAMark(path) || DiskMarker.IsAMarkIn(room, path);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning(
+                failure,
+                "Whether a file on the disk named {Name} is the mark of that disk could not be told, so it is taken to be.",
+                name
+            );
+
+            return true;
+        }
+    }
 
     public IReadOnlyList<FoundDisk> Found()
     {

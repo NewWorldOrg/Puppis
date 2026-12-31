@@ -55,6 +55,27 @@ public static class DiskMarker
         return $"{stem}-{Guid.NewGuid().ToString("N")[..RandomCharacters]}";
     }
 
+    public static bool IsANameOfAMark(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        string name = path.TrimEnd('.', ' ');
+
+        return name.Equals(FileName, StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith(HalfWrittenPrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsAMarkIn(string room, string path)
+    {
+        string asked = Path.Combine(room, path);
+
+        return UnixFile.IsTheSameEntry(asked, Path.Combine(room, FileName))
+            || Directory
+                .EnumerateFiles(room)
+                .Where(entry => Path.GetFileName(entry).StartsWith(HalfWrittenPrefix, StringComparison.Ordinal))
+                .Any(halfWritten => UnixFile.IsTheSameEntry(asked, halfWritten));
+    }
+
     public static DiskMark Read(string mountPoint)
     {
         using UnixFile.HeldFolder folder = UnixFile.HoldOwnFolder(mountPoint, FolderName);

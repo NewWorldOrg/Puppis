@@ -529,6 +529,102 @@ public sealed class DisksApiTests
         Assert.True(driver.Service<RecordingDisks>().TryResolve("alpha-4e5f6a7b", out _));
     }
 
+    private const string HalfWritten = "..carina-disk.0123456789abcdef0123456789abcdef";
+
+    private static Task<HttpResponseMessage> EraseAsFound(HttpClient client, string outputRoot, string room, string path)
+    {
+        var found = new FileInfo(Path.Combine(room, path));
+
+        return client.PostAsync(
+            DriverEndpoints.StrayFiles,
+            JsonContent.Create(
+                new StrayFileErasureRequest
+                {
+                    OutputRoot = outputRoot,
+                    Path = path,
+                    SizeBytes = found.Length,
+                    LastWrittenAt = StrayFileStamp.Truncated(found.LastWriteTimeUtc),
+                },
+                DriverJson.Context.StrayFileErasureRequest
+            ),
+            Soon()
+        );
+    }
+
+    [Theory]
+    [InlineData(".carina-disk", "again.bin")]
+    [InlineData(".carina-disk", "below/again.bin")]
+    [InlineData(HalfWritten, "again.bin")]
+    [InlineData(HalfWritten, "below/again.bin")]
+    public async Task AnotherNameOfTheVeryFileThatMarksADiskIsNotRemovedEither(string marking, string another)
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+
+        File.WriteAllText(Path.Combine(room, HalfWritten), "alpha-4e5f6a7b\n");
+        Directory.CreateDirectory(Path.Combine(room, "below"));
+        File.CreateHardLink(Path.Combine(room, another), Path.Combine(room, marking));
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        using HttpResponseMessage refused = await EraseAsFound(client, "alpha-4e5f6a7b", room, another);
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal(SessionRefusalTitles.Rejected, await TitleOf(refused));
+        Assert.True(File.Exists(Path.Combine(room, another)));
+        Assert.True(File.Exists(Path.Combine(room, marking)));
+    }
+
+    [Theory]
+    [InlineData(".CARINA-DISK")]
+    [InlineData(".Carina-Disk")]
+    [InlineData(".carina-disk.")]
+    [InlineData(".carina-disk ")]
+    [InlineData(".CARINA-DISK. .")]
+    [InlineData(HalfWritten)]
+    [InlineData("..CARINA-DISK.0123456789ABCDEF0123456789ABCDEF")]
+    [InlineData("..carina-disk.0123456789abcdef0123456789abcdef. ")]
+    public async Task AFileWhoseNameADiskMayReadAsTheNameOfItsMarkIsNotRemoved(string spelling)
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+
+        File.WriteAllText(Path.Combine(room, spelling), "left-here\n");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        using HttpResponseMessage refused = await EraseAsFound(client, "alpha-4e5f6a7b", room, spelling);
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal(SessionRefusalTitles.Rejected, await TitleOf(refused));
+        Assert.True(File.Exists(Path.Combine(room, spelling)));
+        Assert.True(File.Exists(Path.Combine(room, ".carina-disk")));
+    }
+
+    [Theory]
+    [InlineData("carina-disk")]
+    [InlineData(".carina-disk-notes")]
+    [InlineData(".carina-disks")]
+    [InlineData("..carina-disk")]
+    [InlineData("below/.carina-disk")]
+    [InlineData("below/.CARINA-DISK")]
+    public async Task AFileThatOnlyLooksLikeTheMarkIsRemovedLikeAnyOther(string path)
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+
+        Directory.CreateDirectory(Path.Combine(room, "below"));
+        File.WriteAllText(Path.Combine(room, path), "left-here\n");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        using HttpResponseMessage erased = await EraseAsFound(client, "alpha-4e5f6a7b", room, path);
+
+        Assert.Equal(HttpStatusCode.OK, erased.StatusCode);
+        Assert.False(File.Exists(Path.Combine(room, path)));
+        Assert.True(File.Exists(Path.Combine(room, ".carina-disk")));
+    }
+
     [Fact]
     public async Task AFileOfThatNameInADeclaredRootMarksNothingAndIsRemovedLikeAnyOther()
     {
