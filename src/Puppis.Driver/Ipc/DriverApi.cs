@@ -160,13 +160,7 @@ public static class DriverApi
         RequestDelegate listMoves = context =>
             Write(context, StatusCodes.Status200OK, mover.Moves, DriverJson.Context.IReadOnlyListRecordingMoveDto);
 
-        RequestDelegate stopMove = async context =>
-            await Write(
-                context,
-                StatusCodes.Status200OK,
-                await mover.StopTheCopyAsync(context.RequestAborted),
-                DriverJson.Context.IReadOnlyListRecordingMoveDto
-            );
+        RequestDelegate stopMove = context => StopMoveAsync(context, mover);
 
         RequestDelegate beginMove = context => BeginMoveAsync(context, mover);
 
@@ -979,6 +973,22 @@ public static class DriverApi
         (int status, string title) = Outcome(answer.Refusal);
 
         await Problem(context, status, title, answer.Detail);
+    }
+
+    private static async Task StopMoveAsync(HttpContext context, RecordingMover mover)
+    {
+        MoveStop stop = await mover.StopTheCopyAsync(context.RequestAborted);
+
+        if (stop.Refusal is not MoveRefusal.None)
+        {
+            (int status, string title) = Outcome(stop.Refusal);
+
+            await Problem(context, status, title, stop.Detail);
+
+            return;
+        }
+
+        await Write(context, StatusCodes.Status200OK, stop.Moves, DriverJson.Context.IReadOnlyListRecordingMoveDto);
     }
 
     private static async Task EraseMoveSourceAsync(HttpContext context, RecordingMover mover)

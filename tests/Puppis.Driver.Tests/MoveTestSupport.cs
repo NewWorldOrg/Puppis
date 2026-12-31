@@ -9,7 +9,12 @@ namespace Puppis.Driver.Tests;
 
 public sealed class WatchedMoveFiles : IMoveFiles
 {
+    private readonly ManualResetEventSlim writing = new(true);
+    private readonly ManualResetEventSlim looking = new(true);
+
+    private string? silent;
     private int flushedToDisk;
+    private int writesHeld;
 
     public Exception? FailsOnWriting { get; set; }
 
@@ -18,6 +23,30 @@ public sealed class WatchedMoveFiles : IMoveFiles
     public Action? JustBeforeWritingFails { get; set; }
 
     public int FlushedToDisk => Volatile.Read(ref flushedToDisk);
+
+    public int WritesHeld => Volatile.Read(ref writesHeld);
+
+    public void HoldWriting() => writing.Reset();
+
+    public void ReleaseWriting() => writing.Set();
+
+    public void HoldLookingThrough(string folder)
+    {
+        silent = folder;
+        looking.Reset();
+    }
+
+    public void ReleaseLookingThrough() => looking.Set();
+
+    public IEnumerable<string> LeftBehind(string directory)
+    {
+        if (silent is { } folder && directory.Contains(folder, StringComparison.Ordinal))
+        {
+            looking.Wait();
+        }
+
+        return new MoveFiles().LeftBehind(directory);
+    }
 
     public FileStream OpenToRead(string path) => new MoveFiles().OpenToRead(path);
 
@@ -50,6 +79,12 @@ public sealed class WatchedMoveFiles : IMoveFiles
 
         private void Fail()
         {
+            if (!owner.writing.IsSet)
+            {
+                Interlocked.Increment(ref owner.writesHeld);
+                owner.writing.Wait();
+            }
+
             if (owner.FailsOnWriting is { } failure)
             {
                 owner.JustBeforeWritingFails?.Invoke();
@@ -123,16 +158,33 @@ public sealed class MoveBench : IAsyncDisposable
     public static async Task<MoveBench> Start(
         MovePace? pace = null,
         IMoveFiles? files = null,
-        Action<DiskBench>? arrange = null
+        Action<DiskBench>? arrange = null,
+        bool untilEveryPlaceIsSwept = true
     )
     {
         var bench = new MoveBench(pace ?? Tiny, files, arrange);
 
         await bench.Places.LookAsync().WaitAsync(Patience);
         await bench.Mover.StartAsync(CancellationToken.None).WaitAsync(Patience);
-        await bench.Mover.Swept.WaitAsync(Patience);
+
+        if (untilEveryPlaceIsSwept)
+        {
+            await bench.Mover.Swept.WaitAsync(Patience);
+        }
 
         return bench;
+    }
+
+    public async Task<MoveAnswer> GivenUpOn(Task<MoveAnswer> asked)
+    {
+        Clock.AwaitSomethingWaitingOnTheClock(Patience);
+        Clock.Advance(RecordingMover.DiskWait - TimeSpan.FromMilliseconds(1));
+
+        Assert.False(asked.IsCompleted, "The answer came before the eight seconds a disk is waited for.");
+
+        Clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        return await asked.WaitAsync(Patience);
     }
 
     public static byte[] Bytes(int count, int seed = 7) =>

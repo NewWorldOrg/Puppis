@@ -178,8 +178,10 @@ public sealed class RecordingMoverTests
         await bench.Begin("k-1");
         bench.AwaitHeld();
 
-        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+        MoveStop asked = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+        IReadOnlyList<RecordingMoveDto> stopped = asked.Moves;
 
+        Assert.Equal(MoveRefusal.None, asked.Refusal);
         Assert.Equal(MoveStates.Stopped, Assert.Single(stopped).State);
         Assert.Null(stopped[0].Problem);
         Assert.Equal(MoveStates.Stopped, bench.Now.State);
@@ -202,7 +204,7 @@ public sealed class RecordingMoverTests
         bench.RunUntil(move => move.State is MoveStates.Verifying);
         bench.AwaitHeld();
 
-        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+        IReadOnlyList<RecordingMoveDto> stopped = (await bench.Mover.StopTheCopyAsync().WaitAsync(Patience)).Moves;
 
         Assert.Equal(MoveStates.Stopped, Assert.Single(stopped).State);
         Assert.False(File.Exists(Moving(bench.To, "k-1")));
@@ -218,8 +220,10 @@ public sealed class RecordingMoverTests
         await bench.Begin("k-1");
         bench.RunToTheEnd();
 
-        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+        MoveStop asked = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+        IReadOnlyList<RecordingMoveDto> stopped = asked.Moves;
 
+        Assert.Equal(MoveRefusal.None, asked.Refusal);
         Assert.Equal(MoveStates.Placed, Assert.Single(stopped).State);
         Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
         Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
@@ -231,7 +235,7 @@ public sealed class RecordingMoverTests
         await using MoveBench bench = await MoveBench.Start();
 
         Assert.Empty(bench.Mover.Moves);
-        Assert.Empty(await bench.Mover.StopTheCopyAsync().WaitAsync(Patience));
+        Assert.Empty((await bench.Mover.StopTheCopyAsync().WaitAsync(Patience)).Moves);
     }
 
     [Fact]
@@ -601,6 +605,126 @@ public sealed class RecordingMoverTests
         Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
 
         MoveBench.End(recording);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NothingIsMovedFromOrToAPlaceThatIsOverdueWithItsRoomAndThePlaceIsNotAsked(bool theSource)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+        string silent = theSource ? bench.From : bench.To;
+
+        bench.Disks.Room.Hold(silent);
+
+        Task<IReadOnlyList<StorageRootDto>> measuring = bench.Places.StorageAsync();
+
+        bench.Disks.LetTheLimitPass(bench.Places, measuring, RecordingDisks.StorageWait);
+        await measuring.WaitAsync(Patience);
+
+        MoveAnswer refused = await bench.Begin("k-1");
+        SourceErasure kept = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        bench.Disks.Room.Release(silent);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, refused.Refusal);
+        Assert.Equal(MoveRefusal.RootOutOfReach, kept.Refusal);
+        Assert.Empty(bench.Mover.Moves);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task AMoveWhoseDiskDoesNotAnswerIsGivenUpAfterEightSecondsAndStartsNothingWhenTheDiskComesBack()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Holding("k-2");
+        bench.Disks.Room.Hold(bench.To);
+
+        MoveAnswer silent = await bench.GivenUpOn(bench.Mover.BeginAsync(MoveBench.Asking("k-1")));
+        MoveAnswer behind = await bench.GivenUpOn(
+            bench.Mover.BeginAsync(MoveBench.Asking("k-2", to: MoveBench.Spare))
+        );
+
+        bench.Disks.Room.Release(bench.To);
+
+        MoveAnswer afterwards = await bench.Begin("k-2", to: MoveBench.Spare);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, silent.Refusal);
+        Assert.Equal(MoveRefusal.MoveUnderWay, behind.Refusal);
+        Assert.Equal(MoveRefusal.None, afterwards.Refusal);
+        Assert.Equal("k-2", bench.Now.RecordingId);
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task APlaceThatDoesNotAnswerWhenTheDriverStartsHoldsUpNoMoveBetweenTheOthers()
+    {
+        var files = new WatchedMoveFiles();
+
+        files.HoldLookingThrough(Path.DirectorySeparatorChar + "spare" + Path.DirectorySeparatorChar);
+
+        await using MoveBench bench = await MoveBench.Start(files: files, untilEveryPlaceIsSwept: false);
+        byte[] written = bench.Holding("k-1");
+
+        bench.Holding("k-2");
+
+        MoveAnswer started = await bench.Begin("k-1");
+        RecordingMoveDto placed = bench.RunToTheEnd();
+        MoveAnswer silent = await bench.GivenUpOn(
+            bench.Mover.BeginAsync(MoveBench.Asking("k-2", to: MoveBench.Spare))
+        );
+
+        files.ReleaseLookingThrough();
+        await bench.Mover.Swept.WaitAsync(Patience);
+
+        Assert.Equal(MoveRefusal.None, started.Refusal);
+        Assert.Equal(MoveStates.Placed, placed.State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Equal(MoveRefusal.RootOutOfReach, silent.Refusal);
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-2", to: MoveBench.Spare)).Refusal);
+    }
+
+    [Fact]
+    public async Task ACopyThatDoesNotLetGoOfItsDiskInEightSecondsIsAnsweredAsOutOfReachAndStopsOnceTheDiskAnswers()
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        bench.Holding("k-1");
+        files.HoldWriting();
+        await bench.Begin("k-1");
+        Eventually(() => files.WritesHeld > 0, "The copy never wrote.");
+
+        Task<MoveStop> stopping = bench.Mover.StopTheCopyAsync();
+
+        bench.Clock.AwaitSomethingWaitingOnTheClock(Patience);
+        bench.Clock.Advance(RecordingMover.DiskWait - TimeSpan.FromMilliseconds(1));
+
+        Assert.False(stopping.IsCompleted, "The answer came before the eight seconds a disk is waited for.");
+
+        bench.Clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        MoveStop silent = await stopping.WaitAsync(Patience);
+
+        files.ReleaseWriting();
+
+        MoveStop stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, silent.Refusal);
+        Assert.Equal(MoveStates.Copying, Assert.Single(silent.Moves).State);
+        Assert.Equal(MoveRefusal.None, stopped.Refusal);
+        Assert.Equal(MoveStates.Stopped, Assert.Single(stopped.Moves).State);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
     }
 
     [Fact]

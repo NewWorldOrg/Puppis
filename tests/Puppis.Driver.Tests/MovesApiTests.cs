@@ -4,10 +4,12 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
 using Puppis.Driver.Disks;
 using Puppis.Driver.Recording;
+using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver.Tests;
 
@@ -215,6 +217,55 @@ public sealed class MovesApiTests
         Assert.Equal(MoveStates.Stopped, Assert.Single(after!).State);
         Assert.False(File.Exists(Moving(shelf, "k-1")));
         Assert.False(File.Exists(Kept(shelf, "k-1")));
+        Assert.True(File.Exists(Kept(bench.Recordings, "k-1")));
+    }
+
+    [Fact]
+    public async Task StoppingACopyThatDoesNotLetGoOfItsDiskInEightSecondsIsAnsweredAsOutOfReach()
+    {
+        using var bench = new DiskBench();
+        string shelf = bench.Marked("shelf", MoveBench.Shelf);
+        var files = new WatchedMoveFiles();
+
+        await using DriverUnderTest driver = await bench.Driver(services =>
+            services.AddSingleton(provider => new RecordingMover(
+                provider.GetRequiredService<RecordingDisks>(),
+                provider.GetRequiredService<TunerSessionManager>(),
+                provider.GetRequiredService<ILogger<RecordingMover>>(),
+                bench.Clock,
+                MoveBench.Tiny,
+                provider.GetRequiredService<IDiskRoom>(),
+                files
+            ))
+        );
+        using HttpClient client = driver.Client();
+
+        Holding(bench.Recordings, "k-1");
+        files.HoldWriting();
+        (await Move(client, "k-1")).Dispose();
+        Assert.True(SpinWait.SpinUntil(() => files.WritesHeld > 0, Patience), "The copy never wrote.");
+
+        Task<HttpResponseMessage> stopping = client.DeleteAsync(DriverEndpoints.Moves, Soon());
+
+        bench.Clock.AwaitSomethingWaitingOnTheClock(Patience);
+        bench.Clock.Advance(RecordingMover.DiskWait);
+
+        using HttpResponseMessage silent = await stopping;
+
+        files.ReleaseWriting();
+
+        using HttpResponseMessage stopped = await client.DeleteAsync(DriverEndpoints.Moves, Soon());
+
+        IReadOnlyList<RecordingMoveDto>? after = await DriverUnderTest.Read(
+            stopped,
+            DriverJson.Context.IReadOnlyListRecordingMoveDto
+        );
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, silent.StatusCode);
+        Assert.Equal(SessionRefusalTitles.OutputUnavailable, await TitleOf(silent));
+        Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+        Assert.Equal(MoveStates.Stopped, Assert.Single(after!).State);
+        Assert.False(File.Exists(Moving(shelf, "k-1")));
         Assert.True(File.Exists(Kept(bench.Recordings, "k-1")));
     }
 

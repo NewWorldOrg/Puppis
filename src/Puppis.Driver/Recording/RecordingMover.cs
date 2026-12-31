@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 using Microsoft.Extensions.Hosting;
@@ -33,6 +34,8 @@ public interface IMoveFiles
     FileStream OpenToWrite(string path);
 
     void Remove(string path);
+
+    IEnumerable<string> LeftBehind(string directory);
 }
 
 public sealed class MoveFiles : IMoveFiles
@@ -44,6 +47,9 @@ public sealed class MoveFiles : IMoveFiles
         new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.None);
 
     public void Remove(string path) => File.Delete(path);
+
+    public IEnumerable<string> LeftBehind(string directory) =>
+        Directory.EnumerateFiles(directory, MovingFile.Prefix + "*");
 }
 
 public enum MoveRefusal
@@ -77,6 +83,8 @@ public sealed record MoveAnswer(MoveRefusal Refusal, string Detail, RecordingMov
 
 public sealed record SourceErasure(MoveRefusal Refusal, string Detail, bool FileRemoved = false);
 
+public sealed record MoveStop(MoveRefusal Refusal, string Detail, IReadOnlyList<RecordingMoveDto> Moves);
+
 public sealed class RecordingMover(
     RecordingDisks disks,
     TunerSessionManager sessions,
@@ -87,6 +95,8 @@ public sealed class RecordingMover(
     IMoveFiles? files = null
 ) : IHostedService
 {
+    public static readonly TimeSpan DiskWait = RecordingDisks.DisksWait;
+
     private const int NoSpaceLeftOnDevice = 28;
     private const int QuotaExceeded = 122;
 
@@ -97,12 +107,12 @@ public sealed class RecordingMover(
     private readonly IDiskRoom rooms = room ?? new DiskRoom();
     private readonly IMoveFiles opener = files ?? new MoveFiles();
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly ConcurrentDictionary<string, Task> sweeps = new(StringComparer.Ordinal);
 
     private Move? latest;
     private Move? arriving;
-    private Task swept = Task.CompletedTask;
 
-    public Task Swept => swept;
+    public Task Swept => Task.WhenAll(sweeps.Values);
 
     public IReadOnlyList<RecordingMoveDto> Moves =>
         Volatile.Read(ref latest) is { } move ? [move.Snapshot()] : [];
@@ -117,7 +127,11 @@ public sealed class RecordingMover(
     public Task StartAsync(CancellationToken cancellationToken)
     {
         sessions.RecordingAsked += StopOn;
-        swept = Task.Run(Sweep, CancellationToken.None);
+
+        foreach (string name in disks.Names)
+        {
+            sweeps[name] = Task.Run(() => Sweep(name), CancellationToken.None);
+        }
 
         return Task.CompletedTask;
     }
@@ -126,9 +140,15 @@ public sealed class RecordingMover(
     {
         sessions.RecordingAsked -= StopOn;
 
+        if (Volatile.Read(ref latest) is not { IsWorking: true } move)
+        {
+            return;
+        }
+
         try
         {
-            await StopTheCopyAsync(cancellationToken);
+            await move.Stop.CancelAsync();
+            await move.Work.WaitAsync(cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -159,28 +179,46 @@ public sealed class RecordingMover(
             return new MoveAnswer(MoveRefusal.UnknownOutputRoot, unknown);
         }
 
-        await swept.WaitAsync(cancellationToken);
-        await gate.WaitAsync(cancellationToken);
+        if (Silent(request.From, request.To) is { } silent)
+        {
+            return new MoveAnswer(MoveRefusal.RootOutOfReach, silent);
+        }
+
+        var asking = new Asking();
+        Task<MoveAnswer> preparing = PreparedAsync(request, from, to, asking);
+        bool answered;
 
         try
         {
-            return BeginAlone(request, from, to);
+            answered = await InTimeAsync(preparing, cancellationToken);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            gate.Release();
+            asking.TryLeave();
+
+            throw;
         }
+
+        return answered || !asking.TryLeave() ? await preparing : GivenUp(request, asking);
     }
 
-    public async Task<IReadOnlyList<RecordingMoveDto>> StopTheCopyAsync(CancellationToken cancellationToken = default)
+    public async Task<MoveStop> StopTheCopyAsync(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref latest) is { IsWorking: true } move)
+        if (Volatile.Read(ref latest) is not { IsWorking: true } move)
         {
-            await move.Stop.CancelAsync();
-            await move.Work.WaitAsync(cancellationToken);
+            return new MoveStop(MoveRefusal.None, string.Empty, Moves);
         }
 
-        return Moves;
+        await move.Stop.CancelAsync();
+
+        return await InTimeAsync(move.Work, cancellationToken)
+            ? new MoveStop(MoveRefusal.None, string.Empty, Moves)
+            : new MoveStop(
+                MoveRefusal.RootOutOfReach,
+                $"The copy of recording '{move.Request.RecordingId}' was told to stop, but the disk it reads or "
+                    + $"writes has not answered in {DiskWait.TotalSeconds:0} seconds, so it has not let go yet.",
+                Moves
+            );
     }
 
     public SourceErasure EraseSource(string? recordingId, string? from, string? to)
@@ -200,6 +238,11 @@ public sealed class RecordingMover(
         if (Unknown(from, to, out string source, out string target) is { } unknown)
         {
             return new SourceErasure(MoveRefusal.UnknownOutputRoot, unknown);
+        }
+
+        if (Silent(from, to) is { } silent)
+        {
+            return new SourceErasure(MoveRefusal.RootOutOfReach, silent);
         }
 
         using IDisposable? claim = sessions.ClaimForErasure(recordingId!);
@@ -278,7 +321,69 @@ public sealed class RecordingMover(
         return new SourceErasure(MoveRefusal.None, string.Empty, FileRemoved: true);
     }
 
-    private MoveAnswer BeginAlone(RecordingMoveRequest request, string from, string to)
+    private async Task<bool> InTimeAsync(Task work, CancellationToken cancellationToken)
+    {
+        using var limit = new CancellationTokenSource(DiskWait, time);
+        using CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(
+            limit.Token,
+            cancellationToken
+        );
+
+        try
+        {
+            await work.WaitAsync(either.Token);
+
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return work.IsCompleted;
+        }
+    }
+
+    private async Task<MoveAnswer> PreparedAsync(RecordingMoveRequest request, string from, string to, Asking asking)
+    {
+        await Task.WhenAll(SweepOf(request.From), SweepOf(request.To));
+
+        asking.IsBehindAnother = true;
+        await gate.WaitAsync();
+        asking.IsBehindAnother = false;
+
+        try
+        {
+            return asking.HasLeft
+                ? GivenUp(request, asking)
+                : await Task.Run(() => BeginAlone(request, from, to, asking));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private Task SweepOf(string outputRoot) => sweeps.GetValueOrDefault(outputRoot) ?? Task.CompletedTask;
+
+    private static MoveAnswer GivenUp(RecordingMoveRequest request, Asking asking) =>
+        asking.IsBehindAnother
+            ? new MoveAnswer(
+                MoveRefusal.MoveUnderWay,
+                "Another move is being prepared and its disk has not answered yet, and one recording is moved at a time."
+            )
+            : Refused(
+                MoveRefusal.RootOutOfReach,
+                request,
+                $"one of the two has not answered in {DiskWait.TotalSeconds:0} seconds"
+            );
+
+    private string? Silent(string? from, string? to) => SilentOne(from) ?? SilentOne(to);
+
+    private string? SilentOne(string? outputRoot) =>
+        disks.MeasurementIsOverdue(outputRoot)
+            ? $"Output root '{outputRoot}' has not yet answered how much room it has, so nothing on it is touched "
+                + "until it does."
+            : null;
+
+    private MoveAnswer BeginAlone(RecordingMoveRequest request, string from, string to, Asking asking)
     {
         Move? before = Volatile.Read(ref latest);
 
@@ -315,7 +420,7 @@ public sealed class RecordingMover(
 
         try
         {
-            answer = BeginClaimed(request, from, to, target, claim);
+            answer = BeginClaimed(request, from, to, target, claim, asking);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
@@ -343,7 +448,8 @@ public sealed class RecordingMover(
         string from,
         string to,
         string target,
-        IDisposable claim
+        IDisposable claim,
+        Asking asking
     )
     {
         if (OutOfReach(request.From, request.To, from, to) is { } gone)
@@ -408,6 +514,13 @@ public sealed class RecordingMover(
             Volatile.Write(ref arriving, null);
 
             return begun;
+        }
+
+        if (!asking.TryStart())
+        {
+            Volatile.Write(ref arriving, null);
+
+            return GivenUp(request, asking);
         }
 
         Volatile.Write(ref latest, move);
@@ -699,14 +812,11 @@ public sealed class RecordingMover(
         }
     }
 
-    private void Sweep()
+    private void Sweep(string outputRoot)
     {
-        foreach (string name in disks.Names)
+        if (disks.TryResolve(outputRoot, out string? directory))
         {
-            if (disks.TryResolve(name, out string? directory))
-            {
-                SweepIn(directory, name);
-            }
+            SweepIn(directory, outputRoot);
         }
     }
 
@@ -714,7 +824,7 @@ public sealed class RecordingMover(
     {
         try
         {
-            foreach (string leftover in Directory.EnumerateFiles(directory, MovingFile.Prefix + "*"))
+            foreach (string leftover in opener.LeftBehind(directory))
             {
                 DiscardUnlessItIsAllThereIs(leftover, outputRoot);
             }
@@ -754,6 +864,28 @@ public sealed class RecordingMover(
             && disks.TryResolve(name, out string? directory)
             && File.Exists(Path.Combine(directory, recording))
         );
+
+    private sealed class Asking
+    {
+        private const int Waiting = 0;
+        private const int Gone = 1;
+        private const int Started = 2;
+
+        private int state;
+        private int behind;
+
+        public bool IsBehindAnother
+        {
+            get => Volatile.Read(ref behind) is 1;
+            set => Volatile.Write(ref behind, value ? 1 : 0);
+        }
+
+        public bool HasLeft => Volatile.Read(ref state) is Gone;
+
+        public bool TryLeave() => Interlocked.CompareExchange(ref state, Gone, Waiting) is Waiting;
+
+        public bool TryStart() => Interlocked.CompareExchange(ref state, Started, Waiting) is Waiting;
+    }
 
     private sealed class Move(RecordingMoveRequest request, long total, bool inPlace, IDisposable claim)
     {
