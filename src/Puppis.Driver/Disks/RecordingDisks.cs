@@ -396,9 +396,12 @@ public sealed class RecordingDisks(
 
     private async Task Settled(Running[] surveys, TimeSpan limit, CancellationToken cancellationToken)
     {
+        DateTimeOffset now = time.GetUtcNow();
+        Task[] stillInTime = [.. surveys.Where(survey => now - survey.StartedAt < limit).Select(survey => survey.Work)];
+
         try
         {
-            await Task.WhenAll(surveys.Select(survey => survey.Work)).WaitAsync(limit, time, cancellationToken);
+            await Task.WhenAll(stillInTime).WaitAsync(limit, time, cancellationToken);
         }
         catch (TimeoutException)
         {

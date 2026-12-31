@@ -157,6 +157,33 @@ public sealed class RecordingDisksStorageTests
     }
 
     [Fact]
+    public async Task ADiskAlreadyOverdueWithItsRoomIsNotWaitedForAgainByTheNextOneWhoAsks()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+        RecordingDisks disks = bench.Disks();
+
+        await Soon(disks.StorageAsync());
+        bench.Room.Hold(room);
+
+        Task<IReadOnlyList<StorageRootDto>> first = disks.StorageAsync();
+
+        bench.LetTheLimitPass(disks, first, TimeSpan.FromSeconds(3));
+        await Soon(first);
+
+        DateTimeOffset asked = bench.Clock.GetUtcNow();
+        IReadOnlyList<StorageRootDto> second = await Soon(disks.StorageAsync());
+
+        Assert.Equal(asked, bench.Clock.GetUtcNow());
+        Assert.Equal(0, second.Single(root => root.Folder is "alpha").TotalBytes);
+        Assert.True(second.Single(root => root.Name is "primary").TotalBytes > 0);
+        Assert.True(disks.MeasurementIsOverdue("alpha-4e5f6a7b"));
+
+        bench.Room.Release(room);
+        Eventually(() => !disks.MeasurementIsOverdue("alpha-4e5f6a7b"), "The measurement never ended.");
+    }
+
+    [Fact]
     public async Task ADiskStillBeingMeasuredIsNotMeasuredAgainUntilThatEnds()
     {
         using var bench = new DiskBench();
@@ -171,11 +198,9 @@ public sealed class RecordingDisksStorageTests
         bench.LetTheLimitPass(disks, first, TimeSpan.FromSeconds(3));
         await Soon(first);
 
-        Task<IReadOnlyList<StorageRootDto>> second = disks.StorageAsync();
+        IReadOnlyList<StorageRootDto> second = await Soon(disks.StorageAsync());
 
-        bench.LetTheLimitPass(disks, second, TimeSpan.FromSeconds(3));
-
-        Assert.Equal(0, (await Soon(second)).Single(root => root.Folder is "alpha").TotalBytes);
+        Assert.Equal(0, second.Single(root => root.Folder is "alpha").TotalBytes);
         Assert.Equal(2, bench.Room.AskedAbout(room));
         Assert.Equal(3, bench.Room.AskedAbout(bench.Recordings));
 

@@ -154,6 +154,35 @@ public sealed class DisksApiTests
     }
 
     [Fact]
+    public async Task ADiskThatHasAlreadyKeptOneListWaitingEightSecondsDoesNotKeepTheNextOneOrAPreparationWaiting()
+    {
+        using var bench = new DiskBench();
+        string silent = bench.Disk("alpha");
+
+        bench.Room.Hold(silent);
+
+        RecordingDisks disks = bench.Disks();
+        Task<IReadOnlyList<StorageDiskDto>> first = disks.DisksAsync();
+
+        bench.LetTheLimitPass(disks, first, TimeSpan.FromSeconds(8));
+        await Soon(first);
+
+        DateTimeOffset asked = bench.Clock.GetUtcNow();
+        StorageDiskDto listed = Assert.Single(await Soon(disks.DisksAsync()));
+        DiskPreparation refused = await Soon(disks.PrepareAsync("alpha"));
+
+        Assert.Equal(asked, bench.Clock.GetUtcNow());
+        Assert.Equal(DiskProblems.Unmeasured, listed.Problem);
+        Assert.Equal(DiskPreparationRefusal.NotUsable, refused.Refusal);
+        Assert.Equal(DiskProblems.Unmeasured, refused.Problem);
+
+        bench.Room.Release(silent);
+        await Soon(disks.DisksAsync());
+
+        Assert.Empty(Directory.GetFileSystemEntries(silent));
+    }
+
+    [Fact]
     public async Task ADiskThatStoppedAnsweringKeepsTheNameThatWasReadFromIt()
     {
         using var bench = new DiskBench();
