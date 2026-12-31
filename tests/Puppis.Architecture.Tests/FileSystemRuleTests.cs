@@ -315,6 +315,36 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
+    public void WhatStandsUnderANameIsToldApartBeforeItIsOpenedSoThatOnlyAnOrdinaryFileIsEverOpenedToBeRead()
+    {
+        string source = Driver("Ipc", "UnixFile.cs");
+        string reading = source[
+            source.IndexOf("public UnixReading ReadRegularFile(", StringComparison.Ordinal)..source.IndexOf(
+                "public void Dispose()",
+                StringComparison.Ordinal)];
+        string reopening = source[
+            source.IndexOf("private static byte[] StartOfWhatIsPinned(", StringComparison.Ordinal)..source.IndexOf(
+                "private static byte[] StartOf(",
+                StringComparison.Ordinal)];
+
+        Assert.Contains("private const int PathOnly = 0x200000;", source, StringComparison.Ordinal);
+        Assert.Equal(2, reading.Split("OpenIn(").Length);
+        Assert.Contains("OpenIn(Held(), name, PathOnly | CloseOnExec | DoNotFollow(path))", reading, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReadOnly", reading, StringComparison.Ordinal);
+        Assert.DoesNotContain(" Open(", reading, StringComparison.Ordinal);
+        ComesBefore(reading, "kind is UnixEntryKind.RegularFile", "StartOfWhatIsPinned(pinned, atMost, path)");
+        Assert.Equal(2, source.Split("StartOfWhatIsPinned(pinned,").Length);
+        Assert.Contains(
+            "Open(Through(pinned), ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec)",
+            reopening,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "private static string Through(int descriptor) =>\n        string.Create(CultureInfo.InvariantCulture, $\"/proc/self/fd/{descriptor}\");",
+            source,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheDriverStartsNoProgramme()
     {
         Assert.DoesNotContain(Inventory, entry => entry.Contains("Process", StringComparison.Ordinal));

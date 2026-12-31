@@ -69,6 +69,7 @@ public static partial class UnixFile
     private const int NoControllingTerminal = 0x100;
     private const int NonBlocking = 0x800;
     private const int CloseOnExec = 0x80000;
+    private const int PathOnly = 0x200000;
     private const int FolderOnlyOnX64 = 0x10000;
     private const int FolderOnlyOnArm64 = 0x4000;
     private const int DoNotFollowOnX64 = 0x20000;
@@ -177,7 +178,7 @@ public static partial class UnixFile
 
         public UnixEntryKind Kind { get; }
 
-        public string Path => string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{Held()}");
+        public string Path => Through(Held());
 
         internal static HeldFolder NotHeld(UnixEntryKind kind, string at) => new(kind, -1, at);
 
@@ -187,24 +188,24 @@ public static partial class UnixFile
             ArgumentOutOfRangeException.ThrowIfNegative(atMost);
 
             string path = System.IO.Path.Combine(at, name);
-            int opened = OpenIn(Held(), name, ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec | DoNotFollow(path));
+            int pinned = OpenIn(Held(), name, PathOnly | CloseOnExec | DoNotFollow(path));
 
-            if (opened < 0)
+            if (pinned < 0)
             {
                 return UnixReading.Of(WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other));
             }
 
             try
             {
-                UnixEntryKind kind = KindBehind(opened, path);
+                UnixEntryKind kind = KindBehind(pinned, path);
 
                 return kind is UnixEntryKind.RegularFile
-                    ? new UnixReading(kind, StartOf(opened, atMost, path))
+                    ? new UnixReading(kind, StartOfWhatIsPinned(pinned, atMost, path))
                     : UnixReading.Of(kind);
             }
             finally
             {
-                _ = Close(opened);
+                _ = Close(pinned);
             }
         }
 
@@ -352,6 +353,28 @@ public static partial class UnixFile
             RegularFileType => UnixEntryKind.RegularFile,
             _ => UnixEntryKind.Other,
         };
+
+    private static string Through(int descriptor) =>
+        string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{descriptor}");
+
+    private static byte[] StartOfWhatIsPinned(int pinned, int atMost, string path)
+    {
+        int opened = Open(Through(pinned), ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec);
+
+        if (opened < 0)
+        {
+            throw new IOException($"'{path}' could not be opened (error {Marshal.GetLastPInvokeError()}).");
+        }
+
+        try
+        {
+            return StartOf(opened, atMost, path);
+        }
+        finally
+        {
+            _ = Close(opened);
+        }
+    }
 
     private static byte[] StartOf(int descriptor, int atMost, string path)
     {
