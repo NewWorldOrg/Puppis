@@ -393,6 +393,44 @@ public sealed class DisksApiTests
         Assert.Equal(afterwards.Disk?.Name + "\n", File.ReadAllText(Path.Combine(slow, "carina", ".carina-disk")));
     }
 
+    [Fact]
+    public async Task AskedAgainWhileTheFirstMarkIsStillBeingWrittenTheDiskGetsOneNameAndOneMark()
+    {
+        using var bench = new DiskBench();
+        string slow = bench.Disk("alpha");
+        RecordingDisks disks = bench.Disks();
+
+        bench.Room.HoldWriting(slow);
+
+        Task<DiskPreparation> first = disks.PrepareAsync("alpha");
+
+        Assert.True(
+            SpinWait.SpinUntil(() => bench.Room.WritesAskedOn(slow) is 1, Patience),
+            "The mark was never written."
+        );
+        bench.LetItGiveUp(first, TimeSpan.FromSeconds(8));
+
+        Assert.Equal(DiskPreparationRefusal.NotWritable, (await Soon(first)).Refusal);
+
+        Task<DiskPreparation> second = disks.PrepareAsync("alpha");
+
+        Assert.True(
+            SpinWait.SpinUntil(() => disks.MeasurementsUnderWay is 0, Patience),
+            "The disk was never looked at again."
+        );
+        bench.Clock.AwaitSomethingWaitingOnTheClock(Patience);
+        bench.Room.ReleaseWriting(slow);
+
+        DiskPreparation afterwards = await Soon(second);
+
+        Assert.Equal(DiskPreparationRefusal.None, afterwards.Refusal);
+        Assert.Equal(1, bench.Room.WritesAskedOn(slow));
+        Assert.Equal(afterwards.Disk?.Name + "\n", File.ReadAllText(Path.Combine(slow, "carina", ".carina-disk")));
+        Assert.True(disks.TryResolve(afterwards.Disk?.Name, out string? directory));
+        Assert.Equal(Path.Combine(slow, "carina"), directory);
+        Assert.Equal(afterwards.Disk?.Name, (await Soon(disks.PrepareAsync("alpha"))).Disk?.Name);
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("[]")]

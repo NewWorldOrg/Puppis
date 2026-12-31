@@ -315,6 +315,13 @@ public sealed class RecordingDisksTests
         Assert.Equal(HttpStatusCode.Created, started.StatusCode);
         Assert.True(File.Exists(Path.Combine(disk, "carina", RecordingFile.Of("kept-1"))));
         Assert.Empty(Directory.GetFileSystemEntries(driver.Configuration.OutputRoots!.Single().Path!));
+
+        using HttpResponseMessage ended = await client.DeleteAsync(
+            $"{DriverEndpoints.Sessions}/on-a-disk?reason=test",
+            Soon()
+        );
+
+        Assert.True(ended.IsSuccessStatusCode);
     }
 
     [Fact]

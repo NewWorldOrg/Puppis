@@ -50,6 +50,7 @@ public sealed class RecordingDisks(
     private readonly Lock gate = new();
     private readonly SemaphoreSlim preparing = new(1, 1);
     private readonly Dictionary<string, string> marked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> marking = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Running> running = new(StringComparer.Ordinal);
 
     public IReadOnlyList<string> Names
@@ -251,8 +252,21 @@ public sealed class RecordingDisks(
         CancellationToken cancellationToken
     )
     {
-        string name = NewNameFor(disk.Folder);
-        Task<bool> writing = Task.Run(() => Written(disk, name), CancellationToken.None);
+        string fresh = NewNameFor(disk.Folder);
+        Task<string?> writing;
+
+        lock (gate)
+        {
+            Task before = marking.GetValueOrDefault(disk.MountPoint) ?? Task.CompletedTask;
+
+            writing = before.ContinueWith(
+                _ => Written(disk, fresh),
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default
+            );
+            marking[disk.MountPoint] = writing;
+        }
 
         try
         {
@@ -263,30 +277,43 @@ public sealed class RecordingDisks(
             return Unwritten(disk);
         }
 
-        if (!await writing)
+        if (await writing is not { } name)
         {
             return Unwritten(disk);
         }
 
-        log.LogInformation("The disk in folder {Folder} was marked as {Name}.", disk.Folder, name);
-
         return new DiskPreparation(DiskPreparationRefusal.None, string.Empty, seen with { Name = name });
     }
 
-    private bool Written(FoundDisk disk, string name)
+    private string? Written(FoundDisk disk, string fresh)
     {
         try
         {
-            rooms.WriteMark(disk.MountPoint, name);
-            Remember(disk, DiskMark.Named(name));
+            DiskMark before = rooms.Mark(disk.MountPoint);
 
-            return true;
+            if (before.State is DiskMarking.Taken)
+            {
+                return null;
+            }
+
+            if (before is { State: DiskMarking.Named, Name: { } already })
+            {
+                Remember(disk, before);
+
+                return already;
+            }
+
+            rooms.WriteMark(disk.MountPoint, fresh);
+            Remember(disk, DiskMark.Named(fresh));
+            log.LogInformation("The disk in folder {Folder} was marked as {Name}.", disk.Folder, fresh);
+
+            return fresh;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
             log.LogWarning(failure, "The mark of the disk in folder {Folder} could not be written.", disk.Folder);
 
-            return false;
+            return null;
         }
     }
 
@@ -479,6 +506,14 @@ public sealed class RecordingDisks(
                 if (!found.Any(disk => disk.Problem is null && IsCalled(disk.MountPoint, mountPoint)))
                 {
                     marked.Remove(mountPoint);
+                }
+            }
+
+            foreach ((string mountPoint, Task writing) in marking.ToArray())
+            {
+                if (writing.IsCompleted && !found.Any(disk => IsCalled(disk.MountPoint, mountPoint)))
+                {
+                    marking.Remove(mountPoint);
                 }
             }
         }
