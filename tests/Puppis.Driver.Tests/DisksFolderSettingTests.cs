@@ -71,11 +71,24 @@ public sealed class DisksFolderSettingTests
         );
     }
 
+    [Theory]
+    [InlineData("/srv")]
+    [InlineData("/")]
+    [InlineData("/srv/disks")]
+    [InlineData("/srv/disks/first")]
+    public void AFileThatDoesNotNameTheFolderIsStillReadWhenAnOutputRootLiesAroundTheDefaultOrInsideIt(string outputRoot)
+    {
+        DriverConfigurationResult result = Read(null, outputRoot: outputRoot);
+
+        Assert.Empty(result.Problems);
+        Assert.Equal(DriverConfiguration.DefaultDisksFolder, result.Configuration?.DisksFolder);
+    }
+
     [Fact]
-    public void TheDefaultFolderIsAProblemTooWhenAnOutputRootLiesAroundIt()
+    public void TheDefaultFolderWrittenOutIsAProblemWhenAnOutputRootLiesAroundIt()
     {
         Assert.Contains(
-            Read(null, outputRoot: "/srv").Problems,
+            Read("\"/srv/disks\"", outputRoot: "/srv").Problems,
             problem => problem.StartsWith("disksFolder: ", StringComparison.Ordinal)
         );
     }

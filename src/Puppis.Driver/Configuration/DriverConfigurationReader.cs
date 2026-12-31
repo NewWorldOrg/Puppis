@@ -191,12 +191,14 @@ public static class DriverConfigurationReader
             return Failed("file: the configuration is empty.");
         }
 
-        List<string> problems = [.. FindUnknownKeys(json), .. Validate(configuration)];
+        List<string> problems = [.. FindUnknownKeys(json), .. Validate(configuration, Names(json, DisksFolderKey))];
 
         return problems.Count is 0
             ? DriverConfigurationResult.Usable(configuration)
             : DriverConfigurationResult.Unusable(problems);
     }
+
+    private const string DisksFolderKey = "disksFolder";
 
     private static readonly string[] KnownRootKeys =
     [
@@ -204,7 +206,7 @@ public static class DriverConfigurationReader
         "socketPath",
         "socketGroupId",
         "outputRoots",
-        "disksFolder",
+        DisksFolderKey,
         "shutdownGraceHours",
         "liveSessionMinutes",
         "walkSessionMinutes",
@@ -324,7 +326,22 @@ public static class DriverConfigurationReader
         }
     }
 
-    private static IReadOnlyList<string> Validate(DriverConfiguration configuration)
+    private static bool Names(string json, string key)
+    {
+        using JsonDocument document = JsonDocument.Parse(
+            json,
+            new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            }
+        );
+
+        return document.RootElement.ValueKind is JsonValueKind.Object
+            && document.RootElement.TryGetProperty(key, out _);
+    }
+
+    private static IReadOnlyList<string> Validate(DriverConfiguration configuration, bool namesTheDisksFolder)
     {
         var problems = new List<string>();
 
@@ -343,7 +360,7 @@ public static class DriverConfigurationReader
         }
 
         problems.AddRange(OutputRootProblems(configuration));
-        problems.AddRange(DisksFolderProblems(configuration));
+        problems.AddRange(DisksFolderProblems(configuration, namesTheDisksFolder));
 
         if (
             configuration.ShutdownGraceHours is < MinShutdownGraceHours
@@ -516,7 +533,7 @@ public static class DriverConfigurationReader
         return problems;
     }
 
-    private static List<string> DisksFolderProblems(DriverConfiguration configuration)
+    private static List<string> DisksFolderProblems(DriverConfiguration configuration, bool written)
     {
         var problems = new List<string>();
 
@@ -524,6 +541,11 @@ public static class DriverConfigurationReader
         {
             problems.Add($"disksFolder: expected an absolute path, got '{configuration.DisksFolder}'.");
 
+            return problems;
+        }
+
+        if (!written)
+        {
             return problems;
         }
 
