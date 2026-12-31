@@ -388,6 +388,7 @@ public sealed class RecordingMover(
         if (!placed.Exists)
         {
             opener.Remove(temporary);
+            SweepIn(to, request.To);
 
             if (FreeIn(to) < kept.Length)
             {

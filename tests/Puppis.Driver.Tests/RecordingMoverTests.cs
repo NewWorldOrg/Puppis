@@ -797,6 +797,27 @@ public sealed class RecordingMoverTests
     }
 
     [Fact]
+    public async Task WhatACopyOfAnotherRecordingLeftBehindIsRemovedBeforeTheNextCopyToThatDisk()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        bench.Holding("k-7");
+        File.WriteAllBytes(Moving(bench.To, "k-7"), MoveBench.Bytes(12));
+        File.WriteAllBytes(Moving(bench.To, "k-8"), MoveBench.Bytes(12));
+        File.WriteAllBytes(Moving(bench.From, "k-7"), MoveBench.Bytes(12));
+
+        await bench.Begin("k-1");
+
+        Assert.False(File.Exists(Moving(bench.To, "k-7")));
+        Assert.True(File.Exists(Moving(bench.To, "k-8")));
+        Assert.True(File.Exists(Moving(bench.From, "k-7")));
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.True(File.Exists(Moving(bench.To, "k-8")));
+    }
+
+    [Fact]
     public async Task WhenTheDriverStopsACopyUnderWayIsStoppedAndRemoved()
     {
         MoveBench bench = await MoveBench.Start();
