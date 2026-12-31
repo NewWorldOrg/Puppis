@@ -218,7 +218,7 @@ public sealed class RecordingDisks(
 
         try
         {
-            return DiskMarker.IsANameOfAMark(path) || DiskMarker.IsAMarkIn(room, path);
+            return DiskMarker.IsAMarkIn(room, path);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

@@ -759,6 +759,33 @@ public sealed class RecordingDisksTests
         );
     }
 
+    [Theory]
+    [InlineData("..carina-disk.0123456789abcdef0123456789abcdef")]
+    [InlineData("..CARINA-DISK.0123456789ABCDEF0123456789ABCDEF. ")]
+    [InlineData("again.bin")]
+    public async Task WhileADiskCarriesNoMarkAMarkHalfWrittenOnItIsTakenForItsMarkUnderAnyOfItsNames(string asked)
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+        string halfWritten = Path.Combine(room, "..carina-disk.0123456789abcdef0123456789abcdef");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync().WaitAsync(Patience);
+        File.WriteAllText(halfWritten, "alpha-4e5f6a7b\n");
+
+        if (!File.Exists(Path.Combine(room, asked)))
+        {
+            File.CreateHardLink(Path.Combine(room, asked), halfWritten);
+        }
+
+        bool withTheMark = disks.HoldsTheMark("alpha-4e5f6a7b", asked);
+
+        File.Delete(MarkOn(Path.GetDirectoryName(room)!));
+
+        Assert.False(withTheMark);
+        Assert.True(disks.HoldsTheMark("alpha-4e5f6a7b", asked));
+    }
+
     [Fact]
     public void AnEraserWhoseDisksHaveLookedAtNothingStillKnowsTheDeclaredRoots()
     {

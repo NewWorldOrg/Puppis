@@ -552,18 +552,15 @@ public sealed class DisksApiTests
     }
 
     [Theory]
-    [InlineData(".carina-disk", "again.bin")]
-    [InlineData(".carina-disk", "below/again.bin")]
-    [InlineData(HalfWritten, "again.bin")]
-    [InlineData(HalfWritten, "below/again.bin")]
-    public async Task AnotherNameOfTheVeryFileThatMarksADiskIsNotRemovedEither(string marking, string another)
+    [InlineData("again.bin")]
+    [InlineData("below/again.bin")]
+    public async Task AnotherNameOfTheVeryFileThatMarksADiskIsNotRemovedEither(string another)
     {
         using var bench = new DiskBench();
         string room = bench.Marked("alpha", "alpha-4e5f6a7b");
 
-        File.WriteAllText(Path.Combine(room, HalfWritten), "alpha-4e5f6a7b\n");
         Directory.CreateDirectory(Path.Combine(room, "below"));
-        File.CreateHardLink(Path.Combine(room, another), Path.Combine(room, marking));
+        File.CreateHardLink(Path.Combine(room, another), Path.Combine(room, ".carina-disk"));
 
         await using DriverUnderTest driver = await bench.Driver();
         using HttpClient client = driver.Client();
@@ -572,7 +569,7 @@ public sealed class DisksApiTests
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
         Assert.Equal(SessionRefusalTitles.Rejected, await TitleOf(refused));
         Assert.True(File.Exists(Path.Combine(room, another)));
-        Assert.True(File.Exists(Path.Combine(room, marking)));
+        Assert.True(File.Exists(Path.Combine(room, ".carina-disk")));
     }
 
     [Theory]
@@ -581,9 +578,6 @@ public sealed class DisksApiTests
     [InlineData(".carina-disk.")]
     [InlineData(".carina-disk ")]
     [InlineData(".CARINA-DISK. .")]
-    [InlineData(HalfWritten)]
-    [InlineData("..CARINA-DISK.0123456789ABCDEF0123456789ABCDEF")]
-    [InlineData("..carina-disk.0123456789abcdef0123456789abcdef. ")]
     public async Task AFileWhoseNameADiskMayReadAsTheNameOfItsMarkIsNotRemoved(string spelling)
     {
         using var bench = new DiskBench();
@@ -599,6 +593,35 @@ public sealed class DisksApiTests
         Assert.Equal(SessionRefusalTitles.Rejected, await TitleOf(refused));
         Assert.True(File.Exists(Path.Combine(room, spelling)));
         Assert.True(File.Exists(Path.Combine(room, ".carina-disk")));
+    }
+
+    [Theory]
+    [InlineData(HalfWritten, HalfWritten)]
+    [InlineData("..CARINA-DISK.0123456789ABCDEF0123456789ABCDEF", "..CARINA-DISK.0123456789ABCDEF0123456789ABCDEF")]
+    [InlineData("..carina-disk.0123456789abcdef0123456789abcdef. ", "..carina-disk.0123456789abcdef0123456789abcdef. ")]
+    [InlineData(HalfWritten, "again.bin")]
+    [InlineData(HalfWritten, "below/again.bin")]
+    public async Task AMarkLeftHalfWrittenOnADiskThatCarriesItsMarkIsRemovedLikeAnyOther(string leftover, string asked)
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-4e5f6a7b");
+
+        File.WriteAllText(Path.Combine(room, leftover), "alpha-0a1b2c3d\n");
+        Directory.CreateDirectory(Path.Combine(room, "below"));
+
+        if (asked != leftover)
+        {
+            File.CreateHardLink(Path.Combine(room, asked), Path.Combine(room, leftover));
+        }
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        using HttpResponseMessage erased = await EraseAsFound(client, "alpha-4e5f6a7b", room, asked);
+
+        Assert.Equal(HttpStatusCode.OK, erased.StatusCode);
+        Assert.False(File.Exists(Path.Combine(room, asked)));
+        Assert.Equal("alpha-4e5f6a7b\n", File.ReadAllText(Path.Combine(room, ".carina-disk")));
+        Assert.True(driver.Service<RecordingDisks>().IsStillTheRoomOf("alpha-4e5f6a7b", room));
     }
 
     [Theory]

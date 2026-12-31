@@ -55,26 +55,38 @@ public static class DiskMarker
         return $"{stem}-{Guid.NewGuid().ToString("N")[..RandomCharacters]}";
     }
 
-    public static bool IsANameOfAMark(string path)
+    public static bool IsANameOfTheMark(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        string name = path.TrimEnd('.', ' ');
+        return path.TrimEnd('.', ' ').Equals(FileName, StringComparison.OrdinalIgnoreCase);
+    }
 
-        return name.Equals(FileName, StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith(HalfWrittenPrefix, StringComparison.OrdinalIgnoreCase);
+    public static bool IsANameOfAHalfWrittenMark(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.TrimEnd('.', ' ').StartsWith(HalfWrittenPrefix, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsAMarkIn(string room, string path)
     {
         string asked = Path.Combine(room, path);
+        string mark = Path.Combine(room, FileName);
 
-        return UnixFile.IsTheSameEntry(asked, Path.Combine(room, FileName))
-            || Directory
-                .EnumerateFiles(room)
-                .Where(entry => Path.GetFileName(entry).StartsWith(HalfWrittenPrefix, StringComparison.Ordinal))
-                .Any(halfWritten => UnixFile.IsTheSameEntry(asked, halfWritten));
+        if (IsANameOfTheMark(path) || UnixFile.IsTheSameEntry(asked, mark))
+        {
+            return true;
+        }
+
+        return !File.Exists(mark) && (IsANameOfAHalfWrittenMark(path) || IsAHalfWrittenMarkIn(room, asked));
     }
+
+    private static bool IsAHalfWrittenMarkIn(string room, string asked) =>
+        Directory
+            .EnumerateFiles(room)
+            .Where(entry => Path.GetFileName(entry).StartsWith(HalfWrittenPrefix, StringComparison.Ordinal))
+            .Any(halfWritten => UnixFile.IsTheSameEntry(asked, halfWritten));
 
     public static DiskMark Read(string mountPoint)
     {
