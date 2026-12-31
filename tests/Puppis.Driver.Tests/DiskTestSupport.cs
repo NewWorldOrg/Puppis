@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -50,6 +51,70 @@ public sealed class ScriptedMountTable : IMountTable
         path.Replace(@"\", @"\134", StringComparison.Ordinal).Replace(" ", @"\040", StringComparison.Ordinal);
 }
 
+public sealed class ScriptedDiskRoom : IDiskRoom
+{
+    private readonly DiskRoom real = new();
+    private readonly ConcurrentDictionary<string, ManualResetEventSlim> held = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, RoomReading> answers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> broken = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> asked = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> probed = new(StringComparer.Ordinal);
+
+    public int AskedAbout(string path) => asked.GetValueOrDefault(path);
+
+    public bool Probed(string path) => probed.GetValueOrDefault(path);
+
+    public void Hold(string path) => held[path] = new ManualResetEventSlim(false);
+
+    public void Release(string path)
+    {
+        if (held.TryRemove(path, out ManualResetEventSlim? gate))
+        {
+            gate.Set();
+        }
+    }
+
+    public void Answer(string path, RoomReading reading) => answers[path] = reading;
+
+    public void Break(string path) => broken[path] = true;
+
+    public DiskMark Mark(string mountPoint)
+    {
+        Reach(mountPoint);
+
+        return real.Mark(mountPoint);
+    }
+
+    public RoomReading Measure(string directory, bool probeWriting)
+    {
+        Reach(directory);
+
+        if (probeWriting)
+        {
+            probed[directory] = true;
+        }
+
+        if (broken.ContainsKey(directory))
+        {
+            throw new IOException("The disk under test does not answer.");
+        }
+
+        return answers.TryGetValue(directory, out RoomReading scripted)
+            ? scripted
+            : real.Measure(directory, probeWriting);
+    }
+
+    private void Reach(string path)
+    {
+        asked.AddOrUpdate(path, 1, (_, before) => before + 1);
+
+        if (held.TryGetValue(path, out ManualResetEventSlim? gate))
+        {
+            gate.Wait();
+        }
+    }
+}
+
 public sealed class DiskBench : IDisposable
 {
     public DiskBench()
@@ -66,6 +131,10 @@ public sealed class DiskBench : IDisposable
     public string Recordings { get; }
 
     public ScriptedMountTable Table { get; } = new();
+
+    public ScriptedDiskRoom Room { get; } = new();
+
+    public SteppedTimeProvider Clock { get; } = new(new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero));
 
     public DriverConfiguration Configuration =>
         new(
@@ -90,12 +159,39 @@ public sealed class DiskBench : IDisposable
 
     public void Unplug(string folder) => Table.Unmount(Path.Combine(Folder, folder));
 
-    public RecordingDisks Disks() => new(Configuration, Table);
+    public RecordingDisks Disks() => new(Configuration, Table, room: Room, clock: Clock);
+
+    public string Marked(string folder, string name, string? device = null, string filesystem = "ext4")
+    {
+        string mountPoint = Disk(folder, device, filesystem);
+
+        DiskMarker.Write(mountPoint, name);
+
+        return Path.Combine(mountPoint, DiskMarker.FolderName);
+    }
+
+    public void LetTheLimitPass(RecordingDisks disks, Task waiting, TimeSpan limit, int stillMeasuring = 1)
+    {
+        Assert.True(
+            SpinWait.SpinUntil(() => disks.MeasurementsUnderWay == stillMeasuring, TimeSpan.FromSeconds(20)),
+            "The measurements that were to finish never did."
+        );
+        Clock.AwaitSomethingWaitingOnTheClock(TimeSpan.FromSeconds(20));
+        Clock.Advance(limit - TimeSpan.FromMilliseconds(1));
+
+        Assert.False(waiting.IsCompleted, "The answer came before the limit it was to wait for.");
+
+        Clock.Advance(TimeSpan.FromMilliseconds(1));
+    }
 
     public Task<DriverUnderTest> Driver() =>
         DriverUnderTest.Start(
             reshape: given => given with { DisksFolder = Folder },
-            reshapeServices: services => services.AddSingleton<IMountTable>(Table)
+            reshapeServices: services =>
+            {
+                services.AddSingleton<IMountTable>(Table);
+                services.AddSingleton<IDiskRoom>(Room);
+            }
         );
 
     public void Dispose()

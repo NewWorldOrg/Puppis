@@ -694,6 +694,16 @@ public sealed class TunerSessionManager(
             return true;
         }
 
+        if (places.MeasurementIsOverdue(request.OutputRoot))
+        {
+            refusal = SessionStart.Refused(
+                SessionRefusal.OutputUnavailable,
+                $"The output root '{request.OutputRoot}' has not yet answered how much room it has, so nothing is started on it until it does."
+            );
+
+            return false;
+        }
+
         if (places.TryResolve(request.OutputRoot, out string? resolved))
         {
             directory = resolved;

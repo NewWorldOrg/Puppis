@@ -89,7 +89,8 @@ public sealed class DriverUnderTest : IAsyncDisposable
                 new DeviceSettings("fake-satellite", DeviceKind.Satellite),
                 new DeviceSettings("fake-spare", DeviceKind.Terrestrial, Enabled: false),
             ],
-            SocketGroupId: (int)UnixFile.CurrentGroupId()
+            SocketGroupId: (int)UnixFile.CurrentGroupId(),
+            DisksFolder: Path.Combine(root, "disks")
         );
     }
 

@@ -13,6 +13,7 @@ using Puppis.Driver.CardLending;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Events;
 using Puppis.Driver.Logs;
 using Puppis.Driver.Reception;
@@ -134,11 +135,13 @@ public static class DriverApi
 
         RequestDelegate events = context => DriverEventStream.Invoke(context, hub, logger: eventListeners);
 
-        RequestDelegate storage = context =>
-            Write(
+        RecordingDisks disks = app.Services.GetRequiredService<RecordingDisks>();
+
+        RequestDelegate storage = async context =>
+            await Write(
                 context,
                 StatusCodes.Status200OK,
-                StorageViews.Of(configuration),
+                await disks.StorageAsync(context.RequestAborted),
                 DriverJson.Context.IReadOnlyListStorageRootDto
             );
 

@@ -2,6 +2,7 @@ using System.Net;
 
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Ipc;
 
 namespace Puppis.Driver.Tests;
@@ -65,7 +66,7 @@ public sealed class DriverStorageApiTests
 
         try
         {
-            IReadOnlyList<StorageRootDto> roots = StorageViews.Of(
+            IReadOnlyList<StorageRootDto> roots = Measured(
                 Declaring(
                     new OutputRootSettings("primary", root),
                     new OutputRootSettings("archive", Path.Combine(root, "not-mounted"))
@@ -98,7 +99,7 @@ public sealed class DriverStorageApiTests
         try
         {
             StorageRootDto blocked = Assert.Single(
-                StorageViews.Of(Declaring(new OutputRootSettings("archive", notADirectory)))
+                Measured(Declaring(new OutputRootSettings("archive", notADirectory)))
             );
 
             Assert.False(blocked.Writable);
@@ -125,7 +126,7 @@ public sealed class DriverStorageApiTests
         try
         {
             StorageRootDto answered = Assert.Single(
-                StorageViews.Of(Declaring(new OutputRootSettings("primary", root)))
+                Measured(Declaring(new OutputRootSettings("primary", root)))
             );
 
             Assert.True(answered.Writable);
@@ -149,7 +150,7 @@ public sealed class DriverStorageApiTests
         try
         {
             Assert.True(
-                Assert.Single(StorageViews.Of(Declaring(new OutputRootSettings("primary", root))))
+                Assert.Single(Measured(Declaring(new OutputRootSettings("primary", root))))
                     .Writable
             );
             Assert.True(File.Exists(recording));
@@ -173,7 +174,7 @@ public sealed class DriverStorageApiTests
 
             StorageRootDto[] answers = new StorageRootDto[16];
 
-            Parallel.For(0, answers.Length, at => answers[at] = StorageViews.Of(configuration).Single());
+            Parallel.For(0, answers.Length, at => answers[at] = Measured(configuration).Single());
 
             Assert.All(answers, answer => Assert.True(answer.Writable));
             Assert.Empty(Directory.GetFileSystemEntries(root));
@@ -284,7 +285,7 @@ public sealed class DriverStorageApiTests
     public void ARootWhoseSettingsAreHalfWrittenIsNotListedAtAll()
     {
         Assert.Empty(
-            StorageViews.Of(
+            Measured(
                 Declaring(
                     new OutputRootSettings("primary", null),
                     new OutputRootSettings(null, "/srv")
@@ -293,12 +294,16 @@ public sealed class DriverStorageApiTests
         );
     }
 
+    private static IReadOnlyList<StorageRootDto> Measured(DriverConfiguration configuration) =>
+        Task.Run(() => new RecordingDisks(configuration).StorageAsync()).GetAwaiter().GetResult();
+
     private static DriverConfiguration Declaring(params OutputRootSettings[] roots) =>
         new(
             "/run/carina/driver.sock",
             roots,
             6,
             new TunerSettings(TunerBackend.Fake),
-            []
+            [],
+            DisksFolder: null
         );
 }

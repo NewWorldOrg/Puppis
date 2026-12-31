@@ -249,10 +249,13 @@ public static class DriverHost
             provider.GetRequiredService<TunerDeviceFactory>()
         );
         builder.Services.TryAddSingleton<IMountTable, ProcMountTable>();
+        builder.Services.TryAddSingleton<IDiskRoom, DiskRoom>();
         builder.Services.AddSingleton(provider => new RecordingDisks(
             provider.GetRequiredService<DriverConfiguration>(),
             provider.GetRequiredService<IMountTable>(),
-            provider.GetRequiredService<ILogger<RecordingDisks>>()
+            provider.GetRequiredService<ILogger<RecordingDisks>>(),
+            provider.GetRequiredService<IDiskRoom>(),
+            provider.GetRequiredService<TimeProvider>()
         ));
         builder.Services.AddSingleton(provider => new TunerSessionManager(
             provider.GetRequiredService<DriverConfiguration>(),

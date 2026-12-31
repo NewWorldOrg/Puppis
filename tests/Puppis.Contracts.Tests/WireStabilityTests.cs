@@ -116,6 +116,7 @@ public sealed class WireStabilityTests
         "freeBytes",
         "totalBytes",
         "writable",
+        "folder",
     ];
 
     private static readonly string[] EndpointsTheFrontendReaches =

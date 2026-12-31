@@ -9,6 +9,8 @@ public sealed record StorageRootDto
     public long TotalBytes { get; init; }
 
     public bool Writable { get; init; }
+
+    public string? Folder { get; init; }
 }
 
 public static class StorageRoots

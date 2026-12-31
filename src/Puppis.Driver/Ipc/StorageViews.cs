@@ -1,5 +1,4 @@
-using Puppis.Contracts;
-using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 
 namespace Puppis.Driver.Ipc;
 
@@ -7,37 +6,11 @@ public static class StorageViews
 {
     public const string WriteProbePrefix = ".carina-write-probe.";
 
-    public static IReadOnlyList<StorageRootDto> Of(DriverConfiguration configuration)
+    public static RoomReading Measure(string path, bool probeWriting)
     {
-        ArgumentNullException.ThrowIfNull(configuration);
+        var room = new DriveInfo(path);
 
-        return
-        [
-            .. (configuration.OutputRoots ?? [])
-                .Where(root => root?.Name is not null && root.Path is not null)
-                .Select(root => Of(root.Name!, root.Path!)),
-        ];
-    }
-
-    private static StorageRootDto Of(string name, string path)
-    {
-        try
-        {
-            var room = new DriveInfo(path);
-
-            return new StorageRootDto
-            {
-                Name = name,
-                FreeBytes = room.AvailableFreeSpace,
-                TotalBytes = room.TotalSize,
-                Writable = CanWrite(path),
-            };
-        }
-        catch (Exception error)
-            when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return new StorageRootDto { Name = name };
-        }
+        return new RoomReading(room.AvailableFreeSpace, room.TotalSize, probeWriting && CanWrite(path));
     }
 
     private static void SweepLeftoverProbes(string path)

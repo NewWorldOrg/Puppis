@@ -20,12 +20,12 @@ public sealed class RecordingDisksTests
     private static string MarkOn(string disk) => Path.Combine(disk, "carina", ".carina-disk");
 
     [Fact]
-    public void PreparingADiskWritesItsMarkAndAnswersTheNameInIt()
+    public async Task PreparingADiskWritesItsMarkAndAnswersTheNameInIt()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
 
-        DiskPreparation prepared = bench.Disks().Prepare("alpha");
+        DiskPreparation prepared = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.None, prepared.Refusal);
         Assert.StartsWith("alpha-", prepared.Name, StringComparison.Ordinal);
@@ -33,16 +33,16 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
-    public void PreparingADiskTwiceAnswersTheSameNameAndWritesNothingTheSecondTime()
+    public async Task PreparingADiskTwiceAnswersTheSameNameAndWritesNothingTheSecondTime()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
         RecordingDisks disks = bench.Disks();
 
-        string? first = disks.Prepare("alpha").Name;
+        string? first = (await disks.PrepareAsync("alpha")).Name;
         DateTime written = File.GetLastWriteTimeUtc(MarkOn(disk));
-        string? second = disks.Prepare("alpha").Name;
-        string? afterARestart = bench.Disks().Prepare("alpha").Name;
+        string? second = (await disks.PrepareAsync("alpha")).Name;
+        string? afterARestart = (await bench.Disks().PrepareAsync("alpha")).Name;
 
         Assert.NotNull(first);
         Assert.Equal(first, second);
@@ -52,26 +52,26 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
-    public void PreparingCarriesOnFromAFolderAnEarlierAttemptLeftBehind()
+    public async Task PreparingCarriesOnFromAFolderAnEarlierAttemptLeftBehind()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
 
         Directory.CreateDirectory(Path.Combine(disk, "carina"));
 
-        DiskPreparation prepared = bench.Disks().Prepare("alpha");
+        DiskPreparation prepared = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.None, prepared.Refusal);
         Assert.Equal(DiskMark.Named(prepared.Name!), DiskMarker.Read(disk));
     }
 
     [Fact]
-    public void AFolderThatIsNotAMountedDiskIsNotOneToPrepare()
+    public async Task AFolderThatIsNotAMountedDiskIsNotOneToPrepare()
     {
         using var bench = new DiskBench();
         string plain = bench.PlainFolder("alpha");
 
-        DiskPreparation refused = bench.Disks().Prepare("alpha");
+        DiskPreparation refused = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.UnknownDisk, refused.Refusal);
         Assert.Null(refused.Name);
@@ -82,22 +82,22 @@ public sealed class RecordingDisksTests
     [InlineData("")]
     [InlineData("../recordings")]
     [InlineData("alpha/carina")]
-    public void AFolderNameThatIsNoneOfTheDisksFoundIsUnknown(string folder)
+    public async Task AFolderNameThatIsNoneOfTheDisksFoundIsUnknown(string folder)
     {
         using var bench = new DiskBench();
 
         bench.Disk("alpha");
 
-        Assert.Equal(DiskPreparationRefusal.UnknownDisk, bench.Disks().Prepare(folder).Refusal);
+        Assert.Equal(DiskPreparationRefusal.UnknownDisk, (await bench.Disks().PrepareAsync(folder)).Refusal);
     }
 
     [Fact]
-    public void ADiskThatCannotBeUsedIsNotMarked()
+    public async Task ADiskThatCannotBeUsedIsNotMarked()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha", filesystem: "vfat");
 
-        DiskPreparation refused = bench.Disks().Prepare("alpha");
+        DiskPreparation refused = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.NotUsable, refused.Refusal);
         Assert.Equal(DiskProblems.FilesUpTo4GB, refused.Problem);
@@ -105,7 +105,7 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
-    public void ADiskWhoseFolderAlreadyHoldsOtherFilesIsNotMarked()
+    public async Task ADiskWhoseFolderAlreadyHoldsOtherFilesIsNotMarked()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
@@ -113,7 +113,7 @@ public sealed class RecordingDisksTests
         Directory.CreateDirectory(Path.Combine(disk, "carina"));
         File.WriteAllBytes(Path.Combine(disk, "carina", "somebody-elses"), [0x47]);
 
-        DiskPreparation refused = bench.Disks().Prepare("alpha");
+        DiskPreparation refused = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.NotUsable, refused.Refusal);
         Assert.Equal(DiskProblems.FolderTaken, refused.Problem);
@@ -121,7 +121,7 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
-    public void ADiskTheMarkCannotBeWrittenOnSaysItCouldNotBeWritten()
+    public async Task ADiskTheMarkCannotBeWrittenOnSaysItCouldNotBeWritten()
     {
         using var bench = new DiskBench();
         string notADirectory = Path.Combine(bench.Folder, "alpha");
@@ -129,20 +129,20 @@ public sealed class RecordingDisksTests
         File.WriteAllBytes(notADirectory, [0x47]);
         bench.Table.Mount(notADirectory);
 
-        DiskPreparation refused = bench.Disks().Prepare("alpha");
+        DiskPreparation refused = await bench.Disks().PrepareAsync("alpha");
 
         Assert.Equal(DiskPreparationRefusal.NotWritable, refused.Refusal);
         Assert.Null(refused.Name);
     }
 
     [Fact]
-    public void APreparedDiskIsAPlaceItsNameLeadsTo()
+    public async Task APreparedDiskIsAPlaceItsNameLeadsTo()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
         RecordingDisks disks = bench.Disks();
 
-        string name = disks.Prepare("alpha").Name!;
+        string name = (await disks.PrepareAsync("alpha")).Name!;
 
         Assert.True(disks.TryResolve(name, out string? directory));
         Assert.Equal(Path.Combine(disk, "carina"), directory);
@@ -154,7 +154,7 @@ public sealed class RecordingDisksTests
     [InlineData("alpha")]
     [InlineData("")]
     [InlineData(null)]
-    public void NeitherTheFolderNameNorNothingLeadsToADisk(string? name)
+    public async Task NeitherTheFolderNameNorNothingLeadsToADisk(string? name)
     {
         using var bench = new DiskBench();
 
@@ -162,77 +162,77 @@ public sealed class RecordingDisksTests
 
         RecordingDisks disks = bench.Disks();
 
-        disks.Prepare("alpha");
+        await disks.PrepareAsync("alpha");
 
         Assert.False(disks.TryResolve(name, out _));
     }
 
     [Fact]
-    public void ADriverThatStartsAfterwardsKnowsTheDiskOnceItHasLooked()
+    public async Task ADriverThatStartsAfterwardsKnowsTheDiskOnceItHasLooked()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
-        string name = bench.Disks().Prepare("alpha").Name!;
+        string name = (await bench.Disks().PrepareAsync("alpha")).Name!;
         RecordingDisks later = bench.Disks();
 
         Assert.False(later.TryResolve(name, out _));
 
-        later.Look();
+        await later.LookAsync();
 
         Assert.True(later.TryResolve(name, out string? directory));
         Assert.Equal(Path.Combine(disk, "carina"), directory);
     }
 
     [Fact]
-    public void TheMarkIsWhatNamesADiskSoItKeepsItsNameUnderAnotherFolder()
+    public async Task TheMarkIsWhatNamesADiskSoItKeepsItsNameUnderAnotherFolder()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
         RecordingDisks disks = bench.Disks();
-        string name = disks.Prepare("alpha").Name!;
+        string name = (await disks.PrepareAsync("alpha")).Name!;
         string moved = Path.Combine(bench.Folder, "beta");
 
         bench.Unplug("alpha");
         Directory.Move(disk, moved);
         bench.Table.Mount(moved);
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.True(disks.TryResolve(name, out string? directory));
         Assert.Equal(Path.Combine(moved, "carina"), directory);
     }
 
     [Fact]
-    public void ADiskThatIsNoLongerMountedIsForgottenAtTheNextLook()
+    public async Task ADiskThatIsNoLongerMountedIsForgottenAtTheNextLook()
     {
         using var bench = new DiskBench();
 
         bench.Disk("alpha");
 
         RecordingDisks disks = bench.Disks();
-        string name = disks.Prepare("alpha").Name!;
+        string name = (await disks.PrepareAsync("alpha")).Name!;
 
         bench.Unplug("alpha");
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.False(disks.TryResolve(name, out _));
     }
 
     [Fact]
-    public void ADiskWhoseMarkHasGoneIsForgottenAtTheNextLook()
+    public async Task ADiskWhoseMarkHasGoneIsForgottenAtTheNextLook()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
         RecordingDisks disks = bench.Disks();
-        string name = disks.Prepare("alpha").Name!;
+        string name = (await disks.PrepareAsync("alpha")).Name!;
 
         File.Delete(MarkOn(disk));
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.False(disks.TryResolve(name, out _));
     }
 
     [Fact]
-    public void TwoDisksCarryingOneNameLeadNowhere()
+    public async Task TwoDisksCarryingOneNameLeadNowhere()
     {
         using var bench = new DiskBench();
         string first = bench.Disk("alpha");
@@ -243,13 +243,13 @@ public sealed class RecordingDisksTests
 
         RecordingDisks disks = bench.Disks();
 
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.False(disks.TryResolve("copied-0a1b2c3d", out _));
     }
 
     [Fact]
-    public void ADiskCarryingTheNameOfADeclaredRootNeverTakesThatName()
+    public async Task ADiskCarryingTheNameOfADeclaredRootNeverTakesThatName()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha");
@@ -258,14 +258,14 @@ public sealed class RecordingDisksTests
 
         RecordingDisks disks = bench.Disks();
 
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.True(disks.TryResolve("primary", out string? directory));
         Assert.Equal(bench.Recordings, directory);
     }
 
     [Fact]
-    public void AMarkedDiskThatCannotBeUsedLeadsNowhere()
+    public async Task AMarkedDiskThatCannotBeUsedLeadsNowhere()
     {
         using var bench = new DiskBench();
         string disk = bench.Disk("alpha", filesystem: "vfat");
@@ -274,13 +274,13 @@ public sealed class RecordingDisksTests
 
         RecordingDisks disks = bench.Disks();
 
-        disks.Look();
+        await disks.LookAsync();
 
         Assert.False(disks.TryResolve("alpha-0a1b2c3d", out _));
     }
 
     [Fact]
-    public void TheNamesADriverCanBeAskedForAreTheDeclaredOnesAndThenTheMarkedOnes()
+    public async Task TheNamesADriverCanBeAskedForAreTheDeclaredOnesAndThenTheMarkedOnes()
     {
         using var bench = new DiskBench();
 
@@ -288,8 +288,8 @@ public sealed class RecordingDisksTests
         bench.Disk("alpha");
 
         RecordingDisks disks = bench.Disks();
-        string beta = disks.Prepare("beta").Name!;
-        string alpha = disks.Prepare("alpha").Name!;
+        string beta = (await disks.PrepareAsync("beta")).Name!;
+        string alpha = (await disks.PrepareAsync("alpha")).Name!;
 
         Assert.Equal(["primary", alpha, beta], disks.Names);
     }
@@ -302,7 +302,7 @@ public sealed class RecordingDisksTests
 
         await using DriverUnderTest driver = await bench.Driver();
         using HttpClient client = driver.Client();
-        string name = driver.Service<RecordingDisks>().Prepare("alpha").Name!;
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
 
         using HttpResponseMessage started = await client.PostAsync(
             DriverEndpoints.Sessions,
@@ -351,10 +351,10 @@ public sealed class RecordingDisksTests
         await using DriverUnderTest driver = await bench.Driver();
         using HttpClient client = driver.Client();
         RecordingDisks disks = driver.Service<RecordingDisks>();
-        string name = disks.Prepare("alpha").Name!;
+        string name = (await disks.PrepareAsync("alpha")).Name!;
 
         File.Delete(MarkOn(disk));
-        disks.Look();
+        await disks.LookAsync();
 
         using HttpResponseMessage refused = await client.PostAsync(
             DriverEndpoints.Sessions,
@@ -390,7 +390,7 @@ public sealed class RecordingDisksTests
 
         await using DriverUnderTest driver = await bench.Driver();
         using HttpClient client = driver.Client();
-        string name = driver.Service<RecordingDisks>().Prepare("alpha").Name!;
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
         string held = Path.Combine(disk, "carina", RecordingFile.Of("kept-1"));
 
         File.WriteAllBytes(held, new byte[188]);
@@ -420,7 +420,7 @@ public sealed class RecordingDisksTests
 
         await using DriverUnderTest driver = await bench.Driver();
         using HttpClient client = driver.Client();
-        string name = driver.Service<RecordingDisks>().Prepare("alpha").Name!;
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
         var stray = new FileInfo(Path.Combine(disk, "carina", "left-behind.bin"));
 
         File.WriteAllBytes(stray.FullName, new byte[64]);
