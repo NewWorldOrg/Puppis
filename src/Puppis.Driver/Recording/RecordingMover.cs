@@ -559,6 +559,8 @@ public sealed class RecordingMover(
             return GivenUp(request, asking);
         }
 
+        var asItBegins = new MoveAnswer(MoveRefusal.None, string.Empty, move.Snapshot());
+
         Volatile.Write(ref latest, move);
         Volatile.Write(ref arriving, null);
         move.Work.Start();
@@ -569,7 +571,7 @@ public sealed class RecordingMover(
             request.To
         );
 
-        return new MoveAnswer(MoveRefusal.None, string.Empty, move.Snapshot());
+        return asItBegins;
     }
 
     private MoveAnswer? RecordingOn(RecordingMoveRequest request) =>
