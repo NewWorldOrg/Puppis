@@ -1105,6 +1105,186 @@ public sealed class RecordingMoverTests
         Assert.Equal(20, new FileInfo(Kept(bench.To, "k-1")).Length);
     }
 
+    private static string[] Named(MoveBench bench, string name) =>
+    [
+        .. Directory
+            .EnumerateFiles(bench.Disks.Root, "*", SearchOption.AllDirectories)
+            .Where(file => Path.GetFileName(file) == name)
+            .Order(StringComparer.Ordinal),
+    ];
+
+    [Theory]
+    [InlineData(true, DiskChange.AnotherName)]
+    [InlineData(true, DiskChange.NoMark)]
+    [InlineData(true, DiskChange.ALinkToAFolderWithTheSameMark)]
+    [InlineData(false, DiskChange.AnotherName)]
+    [InlineData(false, DiskChange.NoMark)]
+    [InlineData(false, DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task NothingIsMovedFromOrToADiskThatWasChangedSinceTheDriverLastLookedAtIt(
+        bool theSource,
+        DiskChange change
+    )
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string from = theSource ? MoveBench.Shelf : MoveBench.Spare;
+        string to = theSource ? MoveBench.Spare : MoveBench.Shelf;
+        string source = theSource ? bench.To : bench.Third;
+        string target = theSource ? bench.Third : bench.To;
+
+        bench.Holding("k-1", under: source);
+        File.WriteAllBytes(Moving(target, "k-1"), [1]);
+        bench.Disks.ChangeTheDiskIn("shelf", change);
+
+        string[] kept = Named(bench, "k-1.ts");
+        string[] leftBehind = Named(bench, ".carina-moving.k-1.ts");
+
+        MoveAnswer refused = await bench.Begin("k-1", from, to);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, refused.Refusal);
+        Assert.Null(refused.Move);
+        Assert.Empty(bench.Mover.Moves);
+        Assert.Equal(kept, Named(bench, "k-1.ts"));
+        Assert.Equal(leftBehind, Named(bench, ".carina-moving.k-1.ts"));
+        Assert.Single(kept);
+        Assert.Single(leftBehind);
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task ACopyDoesNotBeginOnADiskThatWasChangedJustBeforeItsFirstByte(DiskChange change)
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+        byte[] written = bench.Holding("k-1");
+
+        files.HoldLookingThrough("shelf");
+
+        Task<MoveAnswer> asked = bench.Mover.BeginAsync(MoveBench.Asking("k-1"));
+
+        Eventually(() => files.LooksHeld > 0, "The move never came to look through the disk it copies to.");
+        bench.Disks.ChangeTheDiskIn("shelf", change);
+        files.ReleaseLookingThrough();
+
+        Assert.Equal(MoveRefusal.None, (await asked.WaitAsync(Patience)).Refusal);
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(SessionRefusalTitles.OutputUnavailable, failed.Problem);
+        Assert.Equal(0, failed.BytesCopied);
+        Assert.Empty(Named(bench, ".carina-moving.k-1.ts"));
+        Assert.Equal([Kept(bench.From, "k-1")], Named(bench, "k-1.ts"));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task ACopyIsNeitherPutInPlaceNorRemovedOnADiskThatWasChangedWhileItWasWritten(DiskChange change)
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+        byte[] written = bench.Holding("k-1");
+
+        files.HoldWriting();
+        await bench.Begin("k-1");
+        Eventually(() => files.WritesHeld > 0, "The copy never came to its first write.");
+        bench.Disks.ChangeTheDiskIn("shelf", change);
+        files.ReleaseWriting();
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(SessionRefusalTitles.OutputUnavailable, failed.Problem);
+        Assert.Null(failed.Sha256);
+        Assert.Equal([Kept(bench.From, "k-1")], Named(bench, "k-1.ts"));
+        Assert.Single(Named(bench, ".carina-moving.k-1.ts"));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(true, DiskChange.AnotherName)]
+    [InlineData(true, DiskChange.NoMark)]
+    [InlineData(true, DiskChange.ALinkToAFolderWithTheSameMark)]
+    [InlineData(false, DiskChange.AnotherName)]
+    [InlineData(false, DiskChange.NoMark)]
+    [InlineData(false, DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task TheSourceStaysWhenEitherDiskWasChangedSinceTheDriverLastLookedAtIt(
+        bool theSource,
+        DiskChange change
+    )
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string from = theSource ? MoveBench.Shelf : MoveBench.Spare;
+        string to = theSource ? MoveBench.Spare : MoveBench.Shelf;
+
+        bench.Holding("k-1", under: bench.To);
+        bench.Holding("k-1", under: bench.Third);
+        bench.Disks.ChangeTheDiskIn("shelf", change);
+
+        string[] kept = Named(bench, "k-1.ts");
+
+        SourceErasure refused = bench.Mover.EraseSource("k-1", from, to);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+        Assert.Equal(2, kept.Length);
+        Assert.Equal(kept, Named(bench, "k-1.ts"));
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task WhatACopyLeftBehindStaysOnADiskThatWasChangedBeforeItWasLookedThrough(DiskChange change)
+    {
+        await using MoveBench bench = await MoveBench.Start(
+            onceTheDisksWereLookedAt: looked =>
+            {
+                looked.Holding("k-1");
+                looked.Disks.ChangeTheDiskIn("shelf", change);
+                File.WriteAllBytes(Moving(looked.To, "k-1"), [1]);
+                File.WriteAllBytes(Moving(looked.Third, "k-1"), [1]);
+            }
+        );
+
+        Assert.True(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Moving(bench.Third, "k-1")));
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task ARecordingThatOnlyAChangedDiskHoldsDoesNotCountAsHeldWhenALeftoverIsThrownAway()
+    {
+        await using MoveBench bench = await MoveBench.Start(
+            onceTheDisksWereLookedAt: looked =>
+            {
+                looked.Holding("k-1", under: looked.To);
+                File.WriteAllBytes(Moving(looked.Third, "k-1"), [1, 2]);
+                looked.Disks.ChangeTheDiskIn("shelf", DiskChange.AnotherName);
+            }
+        );
+
+        Assert.Equal([1, 2], File.ReadAllBytes(Moving(bench.Third, "k-1")));
+    }
+
     [Fact]
     public async Task TheSourceOfARecordingSomethingElseHoldsIsNotRemoved()
     {

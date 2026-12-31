@@ -276,7 +276,7 @@ public sealed class RecordingMover(
 
     private SourceErasure EraseClaimed(string recordingId, string from, string to, string source, string target)
     {
-        if (OutOfReach(from, to, source, target) is { } gone)
+        if ((OutOfReach(from, to, source, target) ?? Replaced(from, to, source, target)) is { } gone)
         {
             return new SourceErasure(MoveRefusal.RootOutOfReach, gone);
         }
@@ -450,7 +450,7 @@ public sealed class RecordingMover(
         Asking asking
     )
     {
-        if (OutOfReach(request.From, request.To, from, to) is { } gone)
+        if ((OutOfReach(request.From, request.To, from, to) ?? Replaced(request.From, request.To, from, to)) is { } gone)
         {
             return new MoveAnswer(MoveRefusal.RootOutOfReach, gone);
         }
@@ -503,8 +503,8 @@ public sealed class RecordingMover(
         var move = new Move(request, kept.Length, placed.Exists, claim);
 
         move.Work = placed.Exists
-            ? new Task(() => Compare(move, kept.FullName, target, to), TaskCreationOptions.LongRunning)
-            : new Task(() => Copy(move, kept.FullName, temporary, target, to), TaskCreationOptions.LongRunning);
+            ? new Task(() => Compare(move, kept.FullName, target, from, to), TaskCreationOptions.LongRunning)
+            : new Task(() => Copy(move, kept.FullName, temporary, target, from, to), TaskCreationOptions.LongRunning);
         Volatile.Write(ref arriving, move);
 
         if (RecordingOn(request) is { } begun)
@@ -585,6 +585,18 @@ public sealed class RecordingMover(
             : $"The folder of output root '{to}' is not there, which is what it looks like when its disk has gone.";
     }
 
+    private string? Replaced(string from, string to, string source, string target)
+    {
+        if (!disks.IsStillTheRoomOf(from, source))
+        {
+            return $"The disk behind output root '{from}' is no longer the one that carried that name, so nothing on it is touched.";
+        }
+
+        return disks.IsStillTheRoomOf(to, target)
+            ? null
+            : $"The disk behind output root '{to}' is no longer the one that carried that name, so nothing on it is touched.";
+    }
+
     private long FreeIn(string directory)
     {
         try
@@ -614,10 +626,15 @@ public sealed class RecordingMover(
         }
     }
 
-    private void Copy(Move move, string source, string temporary, string target, string to)
+    private void Copy(Move move, string source, string temporary, string target, string from, string to)
     {
         try
         {
+            if (Lost(move, from, to))
+            {
+                return;
+            }
+
             byte[] read = Transfer(move, source, temporary);
 
             move.Verify();
@@ -626,7 +643,7 @@ public sealed class RecordingMover(
 
             if (length != move.Total || !written.AsSpan().SequenceEqual(read) || new FileInfo(source).Length != length)
             {
-                Discard(temporary);
+                Discard(temporary, move.Request.To);
                 move.End(MoveStates.Failed, MoveProblems.Mismatch);
 
                 return;
@@ -634,9 +651,14 @@ public sealed class RecordingMover(
 
             if (File.Exists(target))
             {
-                Discard(temporary);
+                Discard(temporary, move.Request.To);
                 move.End(MoveStates.Failed, MoveProblems.TargetHoldsAnotherFile);
 
+                return;
+            }
+
+            if (Lost(move, from, to))
+            {
                 return;
             }
 
@@ -645,17 +667,36 @@ public sealed class RecordingMover(
         }
         catch (OperationCanceledException)
         {
-            Discard(temporary);
+            Discard(temporary, move.Request.To);
             move.End(MoveStates.Stopped);
         }
         catch (Exception failure)
         {
-            Discard(temporary);
-            Fail(move, failure, source, to);
+            Discard(temporary, move.Request.To);
+            Fail(move, failure, source, from, to);
         }
     }
 
-    private void Compare(Move move, string source, string target, string to)
+    private bool Lost(Move move, string from, string to)
+    {
+        if (Replaced(move.Request.From, move.Request.To, from, to) is not { } replaced)
+        {
+            return false;
+        }
+
+        logger.LogWarning(
+            "The move of recording {RecordingId} from {From} to {To} goes no further: {Why}",
+            move.Request.RecordingId,
+            move.Request.From,
+            move.Request.To,
+            replaced
+        );
+        move.End(MoveStates.Failed, SessionRefusalTitles.OutputUnavailable);
+
+        return true;
+    }
+
+    private void Compare(Move move, string source, string target, string from, string to)
     {
         try
         {
@@ -677,7 +718,7 @@ public sealed class RecordingMover(
         }
         catch (Exception failure)
         {
-            Fail(move, failure, source, to);
+            Fail(move, failure, source, from, to);
         }
     }
 
@@ -770,7 +811,7 @@ public sealed class RecordingMover(
         );
     }
 
-    private void Fail(Move move, Exception failure, string source, string to)
+    private void Fail(Move move, Exception failure, string source, string from, string to)
     {
         logger.LogWarning(
             failure,
@@ -779,23 +820,35 @@ public sealed class RecordingMover(
             move.Request.From,
             move.Request.To
         );
-        move.End(MoveStates.Failed, WhyItFailed(failure, source, to));
+        move.End(MoveStates.Failed, WhyItFailed(move, failure, source, from, to));
     }
 
-    private static string WhyItFailed(Exception failure, string source, string to)
+    private string WhyItFailed(Move move, Exception failure, string source, string from, string to)
     {
         if (failure is IOException full && IsOutOfRoom(full))
         {
             return MoveProblems.NoRoomLeft;
         }
 
-        return File.Exists(source) && Directory.Exists(to)
+        return File.Exists(source)
+            && Directory.Exists(to)
+            && Replaced(move.Request.From, move.Request.To, from, to) is null
             ? MoveProblems.CopyFailed
             : SessionRefusalTitles.OutputUnavailable;
     }
 
-    private void Discard(string temporary)
+    private void Discard(string temporary, string outputRoot)
     {
+        if (!disks.IsStillTheRoomOf(outputRoot, Path.GetDirectoryName(temporary)!))
+        {
+            logger.LogWarning(
+                "The disk behind output root {Root} is no longer the one that carried that name, so what a move left on it stays where it is.",
+                outputRoot
+            );
+
+            return;
+        }
+
         try
         {
             opener.Remove(temporary);
@@ -839,7 +892,7 @@ public sealed class RecordingMover(
 
         if (IsHeldSomewhere(recording))
         {
-            Discard(leftover);
+            Discard(leftover, outputRoot);
 
             return;
         }
@@ -857,6 +910,7 @@ public sealed class RecordingMover(
             !disks.MeasurementIsOverdue(name)
             && disks.TryResolve(name, out string? directory)
             && File.Exists(Path.Combine(directory, recording))
+            && disks.IsStillTheRoomOf(name, directory)
         );
 
     private sealed class Asking

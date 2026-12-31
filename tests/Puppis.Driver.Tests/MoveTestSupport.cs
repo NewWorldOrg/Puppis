@@ -15,6 +15,7 @@ public sealed class WatchedMoveFiles : IMoveFiles
     private string? silent;
     private int flushedToDisk;
     private int writesHeld;
+    private int looksHeld;
 
     public Exception? FailsOnWriting { get; set; }
 
@@ -25,6 +26,8 @@ public sealed class WatchedMoveFiles : IMoveFiles
     public int FlushedToDisk => Volatile.Read(ref flushedToDisk);
 
     public int WritesHeld => Volatile.Read(ref writesHeld);
+
+    public int LooksHeld => Volatile.Read(ref looksHeld);
 
     public void HoldWriting() => writing.Reset();
 
@@ -42,6 +45,7 @@ public sealed class WatchedMoveFiles : IMoveFiles
     {
         if (silent is { } folder && directory.Contains(folder, StringComparison.Ordinal))
         {
+            Interlocked.Increment(ref looksHeld);
             looking.Wait();
         }
 
@@ -159,12 +163,14 @@ public sealed class MoveBench : IAsyncDisposable
         MovePace? pace = null,
         IMoveFiles? files = null,
         Action<DiskBench>? arrange = null,
-        bool untilEveryPlaceIsSwept = true
+        bool untilEveryPlaceIsSwept = true,
+        Action<MoveBench>? onceTheDisksWereLookedAt = null
     )
     {
         var bench = new MoveBench(pace ?? Tiny, files, arrange);
 
         await bench.Places.LookAsync().WaitAsync(Patience);
+        onceTheDisksWereLookedAt?.Invoke(bench);
         await bench.Mover.StartAsync(CancellationToken.None).WaitAsync(Patience);
 
         if (untilEveryPlaceIsSwept)
