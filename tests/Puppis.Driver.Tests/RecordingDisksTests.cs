@@ -628,6 +628,77 @@ public sealed class RecordingDisksTests
         Assert.False(File.Exists(stray.FullName));
     }
 
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task ARecordingIsNotThrownAwayFromADiskThatWasChangedSinceTheDriverLastLookedAtIt(DiskChange change)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+        string held = Path.Combine(disk, "carina", RecordingFile.Of("kept-1"));
+
+        bench.ChangeTheDiskIn("alpha", change);
+        File.WriteAllBytes(held, new byte[188]);
+
+        using HttpResponseMessage refused = await client.DeleteAsync(
+            $"{DriverEndpoints.Recording("kept-1")}?{DriverEndpoints.OutputRootQuery}={name}",
+            Soon()
+        );
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            SessionRefusalTitles.OutputUnavailable,
+            (await DriverUnderTest.Read(refused, DriverJson.Context.DriverProblem))?.Title
+        );
+        Assert.True(File.Exists(held));
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task AFileNobodyOwnsIsNotRemovedFromADiskThatWasChangedSinceTheDriverLastLookedAtIt(DiskChange change)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+        var stray = new FileInfo(Path.Combine(disk, "carina", "left-behind.bin"));
+
+        bench.ChangeTheDiskIn("alpha", change);
+        File.WriteAllBytes(stray.FullName, new byte[64]);
+        stray.Refresh();
+
+        using HttpResponseMessage refused = await client.PostAsync(
+            DriverEndpoints.StrayFiles,
+            JsonContent.Create(
+                new StrayFileErasureRequest
+                {
+                    OutputRoot = name,
+                    Path = "left-behind.bin",
+                    SizeBytes = stray.Length,
+                    LastWrittenAt = StrayFileStamp.Truncated(stray.LastWriteTimeUtc),
+                },
+                DriverJson.Context.StrayFileErasureRequest
+            ),
+            Soon()
+        );
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            SessionRefusalTitles.OutputUnavailable,
+            (await DriverUnderTest.Read(refused, DriverJson.Context.DriverProblem))?.Title
+        );
+        Assert.True(File.Exists(stray.FullName));
+    }
+
     [Fact]
     public void AnEraserWhoseDisksHaveLookedAtNothingStillKnowsTheDeclaredRoots()
     {

@@ -114,7 +114,7 @@ public sealed class RecordingEraser(
             );
         }
 
-        if (OutputRoom.Missing(room, outputRoot!, logger) is { } gone)
+        if ((OutputRoom.Missing(room, outputRoot!, logger) ?? OutputRoom.Replaced(disks, room, outputRoot!)) is { } gone)
         {
             return gone;
         }

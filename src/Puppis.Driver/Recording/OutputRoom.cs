@@ -1,9 +1,25 @@
 using Microsoft.Extensions.Logging;
 
+using Puppis.Driver.Disks;
+
 namespace Puppis.Driver.Recording;
 
 public static class OutputRoom
 {
+    public static FileErasure? Replaced(RecordingDisks disks, string room, string outputRoot)
+    {
+        ArgumentNullException.ThrowIfNull(disks);
+        ArgumentException.ThrowIfNullOrWhiteSpace(room);
+
+        return disks.IsStillTheRoomOf(outputRoot, room)
+            ? null
+            : FileErasure.Refused(
+                ErasureRefusal.RootOutOfReach,
+                $"The disk behind output root '{outputRoot}' is no longer the one that carried that name, so "
+                    + "nothing on it is removed."
+            );
+    }
+
     public static FileErasure? Missing(string room, string outputRoot, ILogger logger)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(room);

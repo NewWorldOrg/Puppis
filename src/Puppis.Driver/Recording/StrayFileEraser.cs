@@ -104,7 +104,10 @@ public sealed class StrayFileEraser(
             );
         }
 
-        if (OutputRoom.Missing(room, request.OutputRoot, logger) is { } gone)
+        if (
+            (OutputRoom.Missing(room, request.OutputRoot, logger) ?? OutputRoom.Replaced(disks, room, request.OutputRoot))
+            is { } gone
+        )
         {
             return gone;
         }
