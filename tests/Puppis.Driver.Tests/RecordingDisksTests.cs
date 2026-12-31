@@ -531,6 +531,48 @@ public sealed class RecordingDisksTests
         Assert.Equal(0, bench.Room.AskedAbout(bench.Recordings));
     }
 
+    [Fact]
+    public async Task TheRoomOfADeclaredRootIsHeldAsItsOwnPathWithoutAnyDiskBeingAsked()
+    {
+        using var bench = new DiskBench();
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+
+        using HeldRoom? held = disks.HoldTheRoomOf("primary", bench.Recordings);
+
+        Assert.NotNull(held);
+        Assert.Equal(bench.Recordings, held.Path);
+        Assert.Null(held.Through);
+        Assert.Equal(0, bench.Room.AskedAbout(bench.Recordings));
+    }
+
+    [Fact]
+    public async Task TheHeldRoomOfADiskStillReachesItsOwnFolderAfterAnotherWasPutInItsPlace()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+
+        using HeldRoom? held = disks.HoldTheRoomOf("alpha-0a1b2c3d", room);
+
+        bench.ChangeTheDiskIn("alpha", DiskChange.ALinkToAFolderWithTheSameMark);
+
+        Assert.NotNull(held);
+        Assert.Equal(held.Path, held.Through);
+        Assert.NotEqual(room, held.Path);
+
+        File.WriteAllBytes(Path.Combine(held.Path, "written.bin"), [1]);
+
+        Assert.True(File.Exists(Path.Combine(bench.Root, "was-alpha", "written.bin")));
+        Assert.False(File.Exists(Path.Combine(room, "written.bin")));
+        Assert.Null(disks.HoldTheRoomOf("alpha-0a1b2c3d", room));
+        Assert.Null(disks.HoldTheRoomOf("gamma-0a1b2c3d", room));
+        Assert.Null(disks.HoldTheRoomOf("alpha-0a1b2c3d", Path.GetDirectoryName(room)!));
+    }
+
     [Theory]
     [InlineData(DiskChange.AnotherName)]
     [InlineData(DiskChange.NoMark)]
@@ -705,6 +747,102 @@ public sealed class RecordingDisksTests
         Assert.Equal(HttpStatusCode.Created, started.StatusCode);
         Assert.True(ended.IsSuccessStatusCode);
         Assert.Equal([1, 2, 3], File.ReadAllBytes(recorded)[..3]);
+    }
+
+    [Fact]
+    public async Task ARecordingIsRemovedFromTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+
+        File.WriteAllBytes(Path.Combine(disk, "carina", RecordingFile.Of("kept-1")), new byte[188]);
+
+        (string own, string other) = bench.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("alpha");
+
+        File.WriteAllBytes(Path.Combine(other, RecordingFile.Of("kept-1")), new byte[188]);
+
+        using HttpResponseMessage erased = await client.DeleteAsync(
+            $"{DriverEndpoints.Recording("kept-1")}?{DriverEndpoints.OutputRootQuery}={name}",
+            Soon()
+        );
+
+        Assert.True(erased.IsSuccessStatusCode);
+        Assert.True(File.Exists(Path.Combine(other, RecordingFile.Of("kept-1"))));
+        Assert.False(File.Exists(Path.Combine(own, RecordingFile.Of("kept-1"))));
+    }
+
+    [Fact]
+    public async Task AFileNobodyOwnsIsRemovedFromTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+        var found = new FileInfo(Path.Combine(disk, "carina", "left.bin"));
+
+        File.WriteAllBytes(found.FullName, new byte[5]);
+        found.Refresh();
+
+        (string own, string other) = bench.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("alpha");
+
+        File.WriteAllBytes(Path.Combine(other, "left.bin"), new byte[5]);
+        File.SetLastWriteTimeUtc(Path.Combine(other, "left.bin"), found.LastWriteTimeUtc);
+
+        using HttpResponseMessage erased = await client.PostAsync(
+            DriverEndpoints.StrayFiles,
+            JsonContent.Create(
+                new StrayFileErasureRequest
+                {
+                    OutputRoot = name,
+                    Path = "left.bin",
+                    SizeBytes = found.Length,
+                    LastWrittenAt = StrayFileStamp.Truncated(found.LastWriteTimeUtc),
+                },
+                DriverJson.Context.StrayFileErasureRequest
+            ),
+            Soon()
+        );
+
+        Assert.True(erased.IsSuccessStatusCode);
+        Assert.True(File.Exists(Path.Combine(other, "left.bin")));
+        Assert.False(File.Exists(Path.Combine(own, "left.bin")));
+    }
+
+    [Fact]
+    public async Task ARecordingIsWrittenInTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        using var bench = new DiskBench();
+
+        bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+
+        (string own, string other) = bench.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("alpha");
+
+        using HttpResponseMessage started = await client.PostAsync(
+            DriverEndpoints.Sessions,
+            DriverUnderTest.Body(
+                DriverUnderTest.Recording("in-its-own", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+            ),
+            Soon()
+        );
+        using HttpResponseMessage ended = await client.DeleteAsync(
+            $"{DriverEndpoints.Sessions}/in-its-own?reason=test",
+            Soon()
+        );
+
+        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+        Assert.True(ended.IsSuccessStatusCode);
+        Assert.Empty(Directory.GetFileSystemEntries(other));
+        Assert.True(File.Exists(Path.Combine(own, RecordingFile.Of("kept-1"))));
     }
 
     [Fact]

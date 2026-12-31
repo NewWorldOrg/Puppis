@@ -515,6 +515,110 @@ public sealed class RecordingMoverTests
     }
 
     [Fact]
+    public async Task ACopyIsWrittenAndPutInPlaceInTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        (string own, string other) = bench.Disks.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("shelf");
+
+        File.WriteAllBytes(Moving(other, "k-1"), [1]);
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1")).Refusal);
+
+        RecordingMoveDto ended = bench.RunToTheEnd();
+
+        Assert.Equal([Moving(other, "k-1")], Directory.GetFileSystemEntries(other));
+        Assert.Equal([1], File.ReadAllBytes(Moving(other, "k-1")));
+        Assert.Equal(MoveStates.Placed, ended.State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(own, "k-1")));
+        Assert.False(File.Exists(Moving(own, "k-1")));
+    }
+
+    [Fact]
+    public async Task TheSourceOfAMoveIsRemovedFromTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1", under: bench.To);
+        bench.Holding("k-1");
+
+        (string own, string other) = bench.Disks.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("shelf");
+
+        bench.Holding("k-1", under: other);
+
+        SourceErasure erased = bench.Mover.EraseSource("k-1", MoveBench.Shelf, "primary");
+
+        Assert.Equal(MoveRefusal.None, erased.Refusal);
+        Assert.True(erased.FileRemoved);
+        Assert.True(File.Exists(Kept(other, "k-1")));
+        Assert.False(File.Exists(Kept(own, "k-1")));
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhatAMoveLeftBehindIsRemovedFromTheFolderWhoseMarkWasReadEvenWhenAnotherStandsInItsPlaceAMomentLater()
+    {
+        (string Own, string Other) folders = (string.Empty, string.Empty);
+
+        await using MoveBench bench = await MoveBench.Start(
+            onceTheDisksWereLookedAt: looked =>
+            {
+                looked.Holding("k-1");
+                File.WriteAllBytes(Moving(looked.To, "k-1"), [1, 2]);
+                folders = looked.Disks.PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark("shelf");
+                File.WriteAllBytes(Moving(folders.Other, "k-1"), [9]);
+            }
+        );
+
+        Assert.Equal([9], File.ReadAllBytes(Moving(folders.Other, "k-1")));
+        Assert.False(File.Exists(Moving(folders.Own, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhatIsOpenedToBeCopiedIsNeverAPipeNorWhatALinkPointsAt()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string pipe = Kept(bench.From, "k-pipe");
+        string link = Kept(bench.From, "k-link");
+        string real = Kept(bench.From, "k-real");
+        var files = new MoveFiles();
+
+        OddEntries.Pipe(pipe);
+        File.WriteAllBytes(real, [1, 2, 3]);
+        File.CreateSymbolicLink(link, real);
+
+        Exception? onAPipe = await OddEntries.WithoutWaitingOn(pipe, () => Record.Exception(() => files.OpenToRead(pipe)));
+
+        Assert.IsType<IOException>(onAPipe);
+        Assert.IsType<IOException>(Record.Exception(() => files.OpenToRead(link)));
+        Assert.Throws<FileNotFoundException>(() => files.OpenToRead(Kept(bench.From, "k-none")));
+
+        using FileStream opened = files.OpenToRead(real);
+
+        Assert.Equal(3, opened.Length);
+    }
+
+    [Fact]
+    public async Task TheCopyOfAMoveIsNeverWrittenThroughWhatAlreadyStandsUnderItsName()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string outside = Path.Combine(bench.Disks.Root, "outside.bin");
+        string link = Moving(bench.To, "k-1");
+        string already = Moving(bench.To, "k-2");
+        var files = new MoveFiles();
+
+        File.WriteAllBytes(outside, [9, 9, 9]);
+        File.WriteAllBytes(already, [8, 8]);
+        File.CreateSymbolicLink(link, outside);
+
+        Assert.IsType<IOException>(Record.Exception(() => files.OpenToWrite(link)));
+        Assert.IsType<IOException>(Record.Exception(() => files.OpenToWrite(already)));
+        Assert.Equal([9, 9, 9], File.ReadAllBytes(outside));
+        Assert.Equal([8, 8], File.ReadAllBytes(already));
+    }
+
+    [Fact]
     public async Task ALinkLeftUnderTheNameOfTheCopyIsRemovedAndWhatItPointsAtIsNotWrittenOver()
     {
         await using MoveBench bench = await MoveBench.Start();

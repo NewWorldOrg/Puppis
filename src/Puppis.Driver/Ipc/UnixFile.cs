@@ -140,22 +140,62 @@ public static partial class UnixFile
 
     public static UnixEntryKind WhatStandsAt(string path)
     {
+        using PinnedEntry pinned = Pin(path);
+
+        return pinned.Kind;
+    }
+
+    public static PinnedEntry Pin(string path)
+    {
         ArgumentException.ThrowIfNullOrEmpty(path);
 
         int pinned = Open(path, PathOnly | CloseOnExec | DoNotFollow(path));
 
         if (pinned < 0)
         {
-            return WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other);
+            return new PinnedEntry(WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other), -1, path);
         }
 
         try
         {
-            return KindBehind(pinned, path);
+            return new PinnedEntry(KindBehind(pinned, path), pinned, path);
         }
-        finally
+        catch
         {
             _ = Close(pinned);
+
+            throw;
+        }
+    }
+
+    public sealed class PinnedEntry : IDisposable
+    {
+        private readonly string at;
+
+        private int descriptor;
+
+        internal PinnedEntry(UnixEntryKind kind, int descriptor, string at)
+        {
+            Kind = kind;
+            this.descriptor = descriptor;
+            this.at = at;
+        }
+
+        public UnixEntryKind Kind { get; }
+
+        public string Path =>
+            Volatile.Read(ref descriptor) is >= 0 and int pinned
+                ? Through(pinned)
+                : throw new InvalidOperationException($"Nothing is pinned at '{at}', so nothing is reached through it.");
+
+        public void Dispose()
+        {
+            int pinned = Interlocked.Exchange(ref descriptor, -1);
+
+            if (pinned >= 0)
+            {
+                _ = Close(pinned);
+            }
         }
     }
 

@@ -67,7 +67,7 @@ public sealed class WatchedMoveFiles : IMoveFiles
     }
 
     private sealed class Watched(WatchedMoveFiles owner, string path)
-        : FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.None)
+        : FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1, FileOptions.None)
     {
         public override void Write(ReadOnlySpan<byte> buffer)
         {

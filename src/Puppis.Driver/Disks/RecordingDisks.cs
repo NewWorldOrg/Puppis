@@ -104,9 +104,16 @@ public sealed class RecordingDisks(
 
     public bool IsStillTheRoomOf(string? name, string room)
     {
+        using HeldRoom? held = HoldTheRoomOf(name, room);
+
+        return held is not null;
+    }
+
+    public HeldRoom? HoldTheRoomOf(string? name, string room)
+    {
         if (configuration.TryResolveOutputRoot(name, out _))
         {
-            return true;
+            return HeldRoom.Declared(room);
         }
 
         string? mountPoint;
@@ -116,14 +123,22 @@ public sealed class RecordingDisks(
             mountPoint = MountPointOf(name);
         }
 
-        return mountPoint is not null
-            && IsCalled(DiskMarker.DirectoryOn(mountPoint), room)
-            && MarkNowOn(mountPoint, name) is { State: DiskMarking.Named, Name: { } carried }
-            && IsCalled(carried, name);
-    }
+        if (mountPoint is null || !IsCalled(DiskMarker.DirectoryOn(mountPoint), room))
+        {
+            return null;
+        }
 
-    public bool IsOnAFoundDisk(string? name) =>
-        !configuration.TryResolveOutputRoot(name, out _) && TryResolve(name, out _);
+        HeldRoom? held = HeldNowOn(mountPoint, name);
+
+        if (held is { Mark: { State: DiskMarking.Named, Name: { } carried } } && IsCalled(carried, name))
+        {
+            return held;
+        }
+
+        held?.Dispose();
+
+        return null;
+    }
 
     public bool MeasurementIsOverdue(string? name)
     {
@@ -212,7 +227,7 @@ public sealed class RecordingDisks(
         }
     }
 
-    public bool HoldsTheMark(string? name, string? path)
+    public bool HoldsTheMark(string? name, string? path, string? through = null)
     {
         if (path is null || configuration.TryResolveOutputRoot(name, out _) || !TryResolve(name, out string? room))
         {
@@ -221,7 +236,7 @@ public sealed class RecordingDisks(
 
         try
         {
-            return DiskMarker.IsAMarkIn(room, path);
+            return DiskMarker.IsAMarkIn(through ?? room, path);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
@@ -511,11 +526,11 @@ public sealed class RecordingDisks(
         }
     }
 
-    private DiskMark? MarkNowOn(string mountPoint, string? name)
+    private HeldRoom? HeldNowOn(string mountPoint, string? name)
     {
         try
         {
-            return rooms.Mark(mountPoint);
+            return rooms.HoldTheRoomOn(mountPoint);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

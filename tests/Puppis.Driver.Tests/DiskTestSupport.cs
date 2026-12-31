@@ -128,6 +128,8 @@ public sealed class ScriptedDiskRoom : IDiskRoom
     private readonly ConcurrentDictionary<string, bool> probed = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> unseen = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> unreadable = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Action Before, Action After)> around = new(StringComparer.Ordinal);
+    private readonly Lock reading = new();
 
     public int AskedAbout(string path) => asked.GetValueOrDefault(path);
 
@@ -153,7 +155,17 @@ public sealed class ScriptedDiskRoom : IDiskRoom
 
     public void SeeTheMarkOn(string mountPoint) => unseen.TryRemove(mountPoint, out _);
 
+    public void AroundEveryReadOfTheMarkOn(string mountPoint, Action before, Action after) =>
+        around[mountPoint] = (before, after);
+
     public DiskMark Mark(string mountPoint)
+    {
+        using HeldRoom held = HoldTheRoomOn(mountPoint);
+
+        return held.Mark;
+    }
+
+    public HeldRoom HoldTheRoomOn(string mountPoint)
     {
         Reach(mountPoint);
 
@@ -162,7 +174,29 @@ public sealed class ScriptedDiskRoom : IDiskRoom
             throw new IOException("The mark of the disk under test cannot be read.");
         }
 
-        return unseen.ContainsKey(mountPoint) ? DiskMark.None : real.Mark(mountPoint);
+        if (unseen.ContainsKey(mountPoint))
+        {
+            return new HeldRoom(DiskMark.None);
+        }
+
+        if (!around.TryGetValue(mountPoint, out (Action Before, Action After) swap))
+        {
+            return real.HoldTheRoomOn(mountPoint);
+        }
+
+        lock (reading)
+        {
+            swap.Before();
+
+            try
+            {
+                return real.HoldTheRoomOn(mountPoint);
+            }
+            finally
+            {
+                swap.After();
+            }
+        }
     }
 
     public RoomReading Measure(string directory, bool probeWriting)
@@ -320,6 +354,33 @@ public sealed class DiskBench : IDisposable
         {
             File.WriteAllText(mark, "another-9f8e7d6c\n");
         }
+    }
+
+    public (string Own, string Other) PutAnotherFolderInPlaceOfTheOneOnTheDiskAfterEveryReadOfItsMark(string folder)
+    {
+        string mountPoint = Path.Combine(Folder, folder);
+        string room = Path.Combine(mountPoint, DiskMarker.FolderName);
+        string own = Path.Combine(Root, "own-" + folder);
+        string other = Directory.CreateDirectory(Path.Combine(Root, "other-" + folder)).FullName;
+
+        Room.AroundEveryReadOfTheMarkOn(
+            mountPoint,
+            before: () =>
+            {
+                if (Directory.Exists(own))
+                {
+                    File.Delete(room);
+                    Directory.Move(own, room);
+                }
+            },
+            after: () =>
+            {
+                Directory.Move(room, own);
+                Directory.CreateSymbolicLink(room, other);
+            }
+        );
+
+        return (own, other);
     }
 
     public void LetTheLimitPass(RecordingDisks disks, Task waiting, TimeSpan limit, int stillMeasuring = 1)

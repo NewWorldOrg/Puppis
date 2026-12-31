@@ -90,8 +90,29 @@ public static class DiskMarker
 
     public static DiskMark Read(string mountPoint)
     {
-        using UnixFile.HeldFolder folder = UnixFile.HoldOwnFolder(mountPoint, FolderName);
+        using HeldRoom held = Hold(mountPoint);
 
+        return held.Mark;
+    }
+
+    public static HeldRoom Hold(string mountPoint)
+    {
+        UnixFile.HeldFolder folder = UnixFile.HoldOwnFolder(mountPoint, FolderName);
+
+        try
+        {
+            return new HeldRoom(MarkIn(folder), folder);
+        }
+        catch
+        {
+            folder.Dispose();
+
+            throw;
+        }
+    }
+
+    private static DiskMark MarkIn(UnixFile.HeldFolder folder)
+    {
         if (folder.Kind is not UnixEntryKind.Directory)
         {
             return folder.Kind is UnixEntryKind.Missing ? DiskMark.None : DiskMark.Taken;

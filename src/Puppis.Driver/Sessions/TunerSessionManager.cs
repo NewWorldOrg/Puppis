@@ -1748,7 +1748,9 @@ public sealed class TunerSessionManager(
     {
         writer = null;
 
-        if (!places.IsStillTheRoomOf(outputRoot, directory))
+        using HeldRoom? held = places.HoldTheRoomOf(outputRoot, directory);
+
+        if (held is null)
         {
             claim.Leave();
 
@@ -1767,8 +1769,7 @@ public sealed class TunerSessionManager(
 
         try
         {
-            OutputRoom.RefuseWhatIsNoFile(places, directory, outputRoot, recordingId);
-            writer = writerFactory.Open(directory, recordingId);
+            writer = writerFactory.Open(directory, recordingId, held.Through);
 
             return null;
         }

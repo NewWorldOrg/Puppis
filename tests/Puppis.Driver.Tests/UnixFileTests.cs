@@ -368,6 +368,37 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public void WhatWasPinnedIsStillReachedAfterItsNameWasGivenToSomethingElse()
+    {
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
+        File.WriteAllBytes(In("another"), [7]);
+
+        using UnixFile.PinnedEntry pinned = UnixFile.Pin(In("file"));
+
+        File.Move(In("another"), In("file"), overwrite: true);
+
+        Assert.Equal(UnixEntryKind.RegularFile, pinned.Kind);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(pinned.Path));
+        Assert.Equal([7], File.ReadAllBytes(In("file")));
+    }
+
+    [Fact]
+    public void NothingIsReachedThroughWhatWasNotThereToBePinnedNorThroughWhatWasLetGo()
+    {
+        File.WriteAllBytes(In("file"), [1]);
+
+        using UnixFile.PinnedEntry absent = UnixFile.Pin(In("absent"));
+        UnixFile.PinnedEntry letGo = UnixFile.Pin(In("file"));
+
+        letGo.Dispose();
+        letGo.Dispose();
+
+        Assert.Equal(UnixEntryKind.Missing, absent.Kind);
+        Assert.Throws<InvalidOperationException>(() => absent.Path);
+        Assert.Throws<InvalidOperationException>(() => letGo.Path);
+    }
+
+    [Fact]
     public async Task WhatStandsAtAPathIsToldWithoutFollowingALinkOrWaitingOnAPipe()
     {
         Directory.CreateDirectory(At("folder"));

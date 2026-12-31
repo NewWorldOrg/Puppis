@@ -49,11 +49,27 @@ public interface IMoveFiles
 
 public sealed class MoveFiles : IMoveFiles
 {
-    public FileStream OpenToRead(string path) =>
-        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+    public FileStream OpenToRead(string path)
+    {
+        using UnixFile.PinnedEntry pinned = UnixFile.Pin(path);
+
+        return pinned.Kind switch
+        {
+            UnixEntryKind.RegularFile => new FileStream(
+                pinned.Path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                1,
+                FileOptions.SequentialScan
+            ),
+            UnixEntryKind.Missing => throw new FileNotFoundException($"There is no file at '{path}' to read.", path),
+            _ => throw new IOException($"What stands at '{path}' is not an ordinary file, so it is not opened to be read."),
+        };
+    }
 
     public FileStream OpenToWrite(string path) =>
-        new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.None);
+        new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1, FileOptions.None);
 
     public void Remove(string path) => File.Delete(path);
 
@@ -287,19 +303,27 @@ public sealed class RecordingMover(
 
     private SourceErasure EraseClaimed(string recordingId, string from, string to, string source, string target)
     {
-        if ((OutOfReach(from, to, source, target) ?? Replaced(from, to, source, target)) is { } gone)
+        if (OutOfReach(from, to, source, target) is { } gone)
         {
             return new SourceErasure(MoveRefusal.RootOutOfReach, gone);
         }
 
-        var kept = new FileInfo(Path.Combine(source, RecordingFile.Of(recordingId)));
+        using HeldRoom? keeping = disks.HoldTheRoomOf(from, source);
+        using HeldRoom? placing = keeping is null ? null : disks.HoldTheRoomOf(to, target);
+
+        if (keeping is null || placing is null)
+        {
+            return new SourceErasure(MoveRefusal.RootOutOfReach, NoLongerTheDisk(keeping is null ? from : to));
+        }
+
+        var kept = new FileInfo(Path.Combine(keeping.Path, RecordingFile.Of(recordingId)));
 
         if (!kept.Exists)
         {
             return new SourceErasure(MoveRefusal.None, string.Empty);
         }
 
-        var placed = new FileInfo(Path.Combine(target, RecordingFile.Of(recordingId)));
+        var placed = new FileInfo(Path.Combine(placing.Path, RecordingFile.Of(recordingId)));
 
         if (UnixFile.WhatStandsAt(placed.FullName) is not UnixEntryKind.RegularFile || placed.Length != kept.Length)
         {
@@ -505,7 +529,7 @@ public sealed class RecordingMover(
 
         if (!placed.Exists)
         {
-            opener.Remove(temporary);
+            RemoveIn(to, request.To, MovingFile.Of(request.RecordingId));
             SweepIn(to, request.To);
 
             if (FreeIn(to) < kept.Length)
@@ -603,12 +627,21 @@ public sealed class RecordingMover(
     {
         if (!disks.IsStillTheRoomOf(from, source))
         {
-            return $"The disk behind output root '{from}' is no longer the one that carried that name, so nothing on it is touched.";
+            return NoLongerTheDisk(from);
         }
 
-        return disks.IsStillTheRoomOf(to, target)
-            ? null
-            : $"The disk behind output root '{to}' is no longer the one that carried that name, so nothing on it is touched.";
+        return disks.IsStillTheRoomOf(to, target) ? null : NoLongerTheDisk(to);
+    }
+
+    private static string NoLongerTheDisk(string outputRoot) =>
+        $"The disk behind output root '{outputRoot}' is no longer the one that carried that name, so nothing on it is touched.";
+
+    private void RemoveIn(string directory, string outputRoot, string name)
+    {
+        using HeldRoom held =
+            disks.HoldTheRoomOf(outputRoot, directory) ?? throw new IOException(NoLongerTheDisk(outputRoot));
+
+        opener.Remove(Path.Combine(held.Path, name));
     }
 
     private long FreeIn(string directory)
@@ -644,16 +677,20 @@ public sealed class RecordingMover(
     {
         try
         {
-            if (Lost(move, from, to))
+            using HeldRoom? placing = HeldToPlaceIn(move, from, to);
+
+            if (placing is null)
             {
                 return;
             }
 
-            byte[] read = Transfer(move, source, temporary);
+            string copy = Path.Combine(placing.Path, Path.GetFileName(temporary));
+            string placed = Path.Combine(placing.Path, Path.GetFileName(target));
+            byte[] read = Transfer(move, source, copy);
 
             move.Verify();
 
-            (long length, byte[] written) = ReadBack(move, temporary);
+            (long length, byte[] written) = ReadBack(move, copy);
 
             if (length != move.Total || !written.AsSpan().SequenceEqual(read) || new FileInfo(source).Length != length)
             {
@@ -663,7 +700,7 @@ public sealed class RecordingMover(
                 return;
             }
 
-            if (File.Exists(target))
+            if (File.Exists(placed))
             {
                 Discard(temporary, move.Request.To);
                 move.End(MoveStates.Failed, MoveProblems.TargetHoldsAnotherFile);
@@ -676,8 +713,8 @@ public sealed class RecordingMover(
                 return;
             }
 
-            File.Move(temporary, target, overwrite: true);
-            Place(move, to, read);
+            File.Move(copy, placed, overwrite: true);
+            Place(move, placing.Path, read);
         }
         catch (OperationCanceledException)
         {
@@ -691,9 +728,26 @@ public sealed class RecordingMover(
         }
     }
 
-    private bool Lost(Move move, string from, string to)
+    private HeldRoom? HeldToPlaceIn(Move move, string from, string to)
     {
-        if (Replaced(move.Request.From, move.Request.To, from, to) is not { } replaced)
+        if (Lost(move, from, to))
+        {
+            return null;
+        }
+
+        HeldRoom? placing = disks.HoldTheRoomOf(move.Request.To, to);
+
+        _ = Lost(move, placing is null ? NoLongerTheDisk(move.Request.To) : null);
+
+        return placing;
+    }
+
+    private bool Lost(Move move, string from, string to) =>
+        Lost(move, Replaced(move.Request.From, move.Request.To, from, to));
+
+    private bool Lost(Move move, string? replaced)
+    {
+        if (replaced is null)
         {
             return false;
         }
@@ -724,7 +778,10 @@ public sealed class RecordingMover(
                 return;
             }
 
-            Place(move, to, read);
+            using HeldRoom placing =
+                disks.HoldTheRoomOf(move.Request.To, to) ?? throw new IOException(NoLongerTheDisk(move.Request.To));
+
+            Place(move, placing.Path, read);
         }
         catch (OperationCanceledException)
         {
@@ -813,9 +870,9 @@ public sealed class RecordingMover(
         }
     }
 
-    private void Place(Move move, string to, byte[] hash)
+    private void Place(Move move, string through, byte[] hash)
     {
-        UnixFile.FlushDirectory(to);
+        UnixFile.FlushDirectory(through);
         move.End(MoveStates.Placed, sha256: Convert.ToHexStringLower(hash));
         logger.LogInformation(
             "Recording {RecordingId} is in place under output root {To}; the file under {From} is untouched.",
@@ -853,7 +910,9 @@ public sealed class RecordingMover(
 
     private void Discard(string temporary, string outputRoot)
     {
-        if (!disks.IsStillTheRoomOf(outputRoot, Path.GetDirectoryName(temporary)!))
+        using HeldRoom? held = disks.HoldTheRoomOf(outputRoot, Path.GetDirectoryName(temporary)!);
+
+        if (held is null)
         {
             logger.LogWarning(
                 "The disk behind output root {Root} is no longer the one that carried that name, so what a move left on it stays where it is.",
@@ -865,7 +924,7 @@ public sealed class RecordingMover(
 
         try
         {
-            opener.Remove(temporary);
+            opener.Remove(Path.Combine(held.Path, Path.GetFileName(temporary)));
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
@@ -924,8 +983,15 @@ public sealed class RecordingMover(
             !disks.MeasurementIsOverdue(name)
             && disks.TryResolve(name, out string? directory)
             && File.Exists(Path.Combine(directory, recording))
-            && disks.IsStillTheRoomOf(name, directory)
+            && IsHeldIn(name, directory, recording)
         );
+
+    private bool IsHeldIn(string name, string directory, string recording)
+    {
+        using HeldRoom? held = disks.HoldTheRoomOf(name, directory);
+
+        return held is not null && File.Exists(Path.Combine(held.Path, recording));
+    }
 
     private sealed class Asking
     {

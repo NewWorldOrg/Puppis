@@ -95,15 +95,21 @@ public sealed class StrayFileEraser(
             );
         }
 
-        if (
-            (OutputRoom.Missing(room, request.OutputRoot, logger) ?? OutputRoom.Replaced(disks, room, request.OutputRoot))
-            is { } gone
-        )
+        if (OutputRoom.Missing(room, request.OutputRoot, logger) is { } gone)
         {
             return gone;
         }
 
-        if (disks.HoldsTheMark(request.OutputRoot, request.Path))
+        using HeldRoom? held = disks.HoldTheRoomOf(request.OutputRoot, room);
+
+        if (held is null)
+        {
+            return OutputRoom.Replaced(request.OutputRoot);
+        }
+
+        string found = Path.Combine(held.Path, Path.GetRelativePath(room, full));
+
+        if (disks.HoldsTheMark(request.OutputRoot, request.Path, held.Through))
         {
             return FileErasure.Refused(
                 ErasureRefusal.MarksTheDisk,
@@ -112,14 +118,14 @@ public sealed class StrayFileEraser(
             );
         }
 
-        if (Changed(new FileInfo(full), request) is { } changed)
+        if (Changed(new FileInfo(found), request) is { } changed)
         {
             return FileErasure.Refused(ErasureRefusal.FileChanged, changed);
         }
 
         try
         {
-            File.Delete(full);
+            File.Delete(found);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

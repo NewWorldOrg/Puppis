@@ -114,14 +114,21 @@ public sealed class RecordingEraser(
             );
         }
 
-        if ((OutputRoom.Missing(room, outputRoot!, logger) ?? OutputRoom.Replaced(disks, room, outputRoot!)) is { } gone)
+        if (OutputRoom.Missing(room, outputRoot!, logger) is { } gone)
         {
             return gone;
         }
 
-        string recorded = Path.Combine(room, RecordingFile.Of(recordingId));
+        using HeldRoom? kept = disks.HoldTheRoomOf(outputRoot, room);
 
-        if (!LiesDirectlyUnder(room, recorded))
+        if (kept is null)
+        {
+            return OutputRoom.Replaced(outputRoot!);
+        }
+
+        string recorded = Path.Combine(kept.Path, RecordingFile.Of(recordingId));
+
+        if (!LiesDirectlyUnder(kept.Path, recorded))
         {
             return FileErasure.Refused(
                 ErasureRefusal.NotARecording,
