@@ -715,7 +715,7 @@ public sealed class RecordingMover(
         {
             foreach (string leftover in Directory.EnumerateFiles(directory, MovingFile.Prefix + "*"))
             {
-                Discard(leftover);
+                DiscardUnlessItIsAllThereIs(leftover, outputRoot);
             }
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
@@ -727,6 +727,32 @@ public sealed class RecordingMover(
             );
         }
     }
+
+    private void DiscardUnlessItIsAllThereIs(string leftover, string outputRoot)
+    {
+        string recording = Path.GetFileName(leftover)[MovingFile.Prefix.Length..];
+
+        if (IsHeldSomewhere(recording))
+        {
+            Discard(leftover);
+
+            return;
+        }
+
+        logger.LogWarning(
+            "An unfinished move left a copy of {Recording} under output root {Root}, and no output root holds "
+                + "that recording under its own name, so the copy may be all there is of it and stays where it is.",
+            recording,
+            outputRoot
+        );
+    }
+
+    private bool IsHeldSomewhere(string recording) =>
+        disks.Names.Any(name =>
+            !disks.MeasurementIsOverdue(name)
+            && disks.TryResolve(name, out string? directory)
+            && File.Exists(Path.Combine(directory, recording))
+        );
 
     private sealed class Move(RecordingMoveRequest request, long total, bool inPlace, IDisposable claim)
     {

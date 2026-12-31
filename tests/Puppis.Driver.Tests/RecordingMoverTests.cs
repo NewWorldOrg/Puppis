@@ -756,7 +756,9 @@ public sealed class RecordingMoverTests
         string shelf = disks.Marked("shelf", MoveBench.Shelf);
         string unmarked = disks.Disk("unused");
 
+        File.WriteAllBytes(Kept(shelf, "k-1"), [1, 2]);
         File.WriteAllBytes(Moving(disks.Recordings, "k-1"), [1]);
+        File.WriteAllBytes(Kept(disks.Recordings, "k-2"), [1, 2]);
         File.WriteAllBytes(Moving(shelf, "k-2"), [1]);
         File.WriteAllBytes(Kept(shelf, "k-3"), [1]);
         File.WriteAllBytes(Moving(unmarked, "k-4"), [1]);
@@ -768,9 +770,30 @@ public sealed class RecordingMoverTests
 
         Assert.False(File.Exists(Moving(disks.Recordings, "k-1")));
         Assert.False(File.Exists(Moving(shelf, "k-2")));
+        Assert.True(File.Exists(Kept(shelf, "k-1")));
+        Assert.True(File.Exists(Kept(disks.Recordings, "k-2")));
         Assert.True(File.Exists(Kept(shelf, "k-3")));
         Assert.True(File.Exists(Path.Combine(shelf, ".carina-disk")));
         Assert.True(File.Exists(Moving(unmarked, "k-4")));
+    }
+
+    [Fact]
+    public async Task WhatACopyLeftBehindIsKeptWhenNoPlaceHoldsThatRecordingUnderItsOwnName()
+    {
+        using var disks = new DiskBench();
+        string shelf = disks.Marked("shelf", MoveBench.Shelf);
+
+        File.WriteAllBytes(Moving(shelf, "k-1"), [1, 2, 3]);
+        File.WriteAllBytes(Moving(disks.Recordings, "k-2"), [4, 5]);
+        File.WriteAllBytes(Kept(disks.Recordings, "k-3"), [6]);
+
+        await using (DriverUnderTest driver = await disks.Driver())
+        {
+            await driver.Service<RecordingMover>().Swept.WaitAsync(Patience);
+        }
+
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Moving(shelf, "k-1")));
+        Assert.Equal([4, 5], File.ReadAllBytes(Moving(disks.Recordings, "k-2")));
     }
 
     [Fact]
