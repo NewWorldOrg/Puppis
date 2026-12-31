@@ -55,10 +55,6 @@ public sealed class RecordingWriter : IRecordingWriter
             ),
         };
 
-        FileInfo before = new(opened);
-        AppendedAfter = before.Exists && before.Length > 0
-            ? new DateTimeOffset(before.LastWriteTimeUtc, TimeSpan.Zero)
-            : null;
         stream = new FileStream(
             opened,
             new FileStreamOptions
@@ -70,6 +66,9 @@ public sealed class RecordingWriter : IRecordingWriter
             }
         );
         openedAt = stream.Length;
+        AppendedAfter = openedAt > 0
+            ? new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle), TimeSpan.Zero)
+            : null;
     }
 
     public string Path { get; }
