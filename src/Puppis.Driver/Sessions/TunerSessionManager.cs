@@ -1748,6 +1748,23 @@ public sealed class TunerSessionManager(
     {
         writer = null;
 
+        if (!places.IsStillTheRoomOf(outputRoot, directory))
+        {
+            claim.Leave();
+
+            logger.LogError(
+                "The disk behind output root {OutputRoot} is no longer the one that carried that name, so the recording {RecordingId} for {SessionId} was not opened on it.",
+                outputRoot,
+                recordingId,
+                sessionId.Value
+            );
+
+            return SessionStart.Refused(
+                SessionRefusal.OutputUnavailable,
+                $"The disk behind the output root '{outputRoot}' is no longer the one that carried that name, so the recording '{recordingId}' is not started on it."
+            );
+        }
+
         try
         {
             writer = writerFactory.Open(directory, recordingId);

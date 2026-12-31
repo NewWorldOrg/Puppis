@@ -102,6 +102,7 @@ public sealed class ScriptedDiskRoom : IDiskRoom
     private readonly ConcurrentDictionary<string, int> asked = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> probed = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> unseen = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> unreadable = new(StringComparer.Ordinal);
 
     public int AskedAbout(string path) => asked.GetValueOrDefault(path);
 
@@ -123,11 +124,18 @@ public sealed class ScriptedDiskRoom : IDiskRoom
 
     public void MissTheMarkOn(string mountPoint) => unseen[mountPoint] = true;
 
+    public void FailToReadTheMarkOn(string mountPoint) => unreadable[mountPoint] = true;
+
     public void SeeTheMarkOn(string mountPoint) => unseen.TryRemove(mountPoint, out _);
 
     public DiskMark Mark(string mountPoint)
     {
         Reach(mountPoint);
+
+        if (unreadable.ContainsKey(mountPoint))
+        {
+            throw new IOException("The mark of the disk under test cannot be read.");
+        }
 
         return unseen.ContainsKey(mountPoint) ? DiskMark.None : real.Mark(mountPoint);
     }
@@ -174,6 +182,15 @@ public sealed class ScriptedDiskRoom : IDiskRoom
             gate.Wait();
         }
     }
+}
+
+public enum DiskChange
+{
+    AnotherName,
+
+    NoMark,
+
+    ALinkToAFolderWithTheSameMark,
 }
 
 public sealed class DiskBench : IDisposable
@@ -254,6 +271,30 @@ public sealed class DiskBench : IDisposable
         DiskMarker.Write(mountPoint, name);
 
         return Path.Combine(mountPoint, DiskMarker.FolderName);
+    }
+
+    public void ChangeTheDiskIn(string folder, DiskChange change)
+    {
+        string room = Path.Combine(Folder, folder, DiskMarker.FolderName);
+        string mark = Path.Combine(room, DiskMarker.FileName);
+
+        if (change is DiskChange.ALinkToAFolderWithTheSameMark)
+        {
+            string elsewhere = Directory.CreateDirectory(Path.Combine(Root, "behind-" + folder)).FullName;
+
+            File.Copy(mark, Path.Combine(elsewhere, DiskMarker.FileName));
+            Directory.Move(room, Path.Combine(Root, "was-" + folder));
+            Directory.CreateSymbolicLink(room, elsewhere);
+
+            return;
+        }
+
+        File.Delete(mark);
+
+        if (change is DiskChange.AnotherName)
+        {
+            File.WriteAllText(mark, "another-9f8e7d6c\n");
+        }
     }
 
     public void LetTheLimitPass(RecordingDisks disks, Task waiting, TimeSpan limit, int stillMeasuring = 1)

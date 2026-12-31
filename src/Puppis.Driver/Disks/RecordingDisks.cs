@@ -102,6 +102,26 @@ public sealed class RecordingDisks(
         }
     }
 
+    public bool IsStillTheRoomOf(string? name, string room)
+    {
+        if (configuration.TryResolveOutputRoot(name, out _))
+        {
+            return true;
+        }
+
+        string? mountPoint;
+
+        lock (gate)
+        {
+            mountPoint = MountPointOf(name);
+        }
+
+        return mountPoint is not null
+            && IsCalled(DiskMarker.DirectoryOn(mountPoint), room)
+            && MarkNowOn(mountPoint, name) is { State: DiskMarking.Named, Name: { } carried }
+            && IsCalled(carried, name);
+    }
+
     public bool MeasurementIsOverdue(string? name)
     {
         lock (gate)
@@ -455,6 +475,24 @@ public sealed class RecordingDisks(
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
             log.LogWarning(failure, "The mark of the disk in folder {Folder} could not be read.", disk.Folder);
+
+            return null;
+        }
+    }
+
+    private DiskMark? MarkNowOn(string mountPoint, string? name)
+    {
+        try
+        {
+            return rooms.Mark(mountPoint);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning(
+                failure,
+                "The mark of the disk that carried the name {Name} could not be read again, so nothing on it is touched.",
+                name
+            );
 
             return null;
         }

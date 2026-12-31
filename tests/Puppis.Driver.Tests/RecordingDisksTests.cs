@@ -423,6 +423,135 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
+    public async Task TheFolderOfAPreparedDiskIsStillTheRoomOfItsNameWhileItsMarkCarriesThatName()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+
+        Assert.True(disks.IsStillTheRoomOf("alpha-0a1b2c3d", room));
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task AfterTheDiskWasChangedItsFolderIsNoLongerTheRoomOfTheNameThoughTheNameStillLeadsThere(
+        DiskChange change
+    )
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+        bench.ChangeTheDiskIn("alpha", change);
+
+        int asked = bench.Room.AskedAbout(Path.GetDirectoryName(room)!);
+
+        Assert.True(disks.TryResolve("alpha-0a1b2c3d", out string? resolved));
+        Assert.Equal(room, resolved);
+        Assert.Equal(asked, bench.Room.AskedAbout(Path.GetDirectoryName(room)!));
+        Assert.False(disks.IsStillTheRoomOf("alpha-0a1b2c3d", room));
+        Assert.Equal(asked + 1, bench.Room.AskedAbout(Path.GetDirectoryName(room)!));
+    }
+
+    [Fact]
+    public async Task ADiskWhoseMarkCannotBeReadAgainIsNotTheRoomOfItsName()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+        bench.Room.FailToReadTheMarkOn(Path.GetDirectoryName(room)!);
+
+        Assert.False(disks.IsStillTheRoomOf("alpha-0a1b2c3d", room));
+    }
+
+    [Fact]
+    public async Task OnlyTheFolderTheNameLeadsToIsItsRoom()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        string other = bench.Marked("beta", "beta-4e5f6a7b");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+
+        Assert.False(disks.IsStillTheRoomOf("alpha-0a1b2c3d", other));
+        Assert.False(disks.IsStillTheRoomOf("alpha-0a1b2c3d", Path.GetDirectoryName(room)!));
+        Assert.False(disks.IsStillTheRoomOf("gamma-0a1b2c3d", room));
+        Assert.False(disks.IsStillTheRoomOf(null, room));
+        Assert.False(disks.IsStillTheRoomOf("alpha", room));
+    }
+
+    [Fact]
+    public async Task ADeclaredRootIsItsRoomWithoutAnyDiskBeingAsked()
+    {
+        using var bench = new DiskBench();
+        string room = bench.Marked("alpha", "alpha-0a1b2c3d");
+        RecordingDisks disks = bench.Disks();
+
+        await disks.LookAsync();
+
+        int asked = bench.Room.AskedAbout(Path.GetDirectoryName(room)!);
+
+        Assert.True(disks.IsStillTheRoomOf("primary", bench.Recordings));
+        Assert.True(new RecordingDisks(bench.Configuration).IsStillTheRoomOf("primary", bench.Recordings));
+        Assert.Equal(asked, bench.Room.AskedAbout(Path.GetDirectoryName(room)!));
+        Assert.Equal(0, bench.Room.AskedAbout(bench.Recordings));
+    }
+
+    [Theory]
+    [InlineData(DiskChange.AnotherName)]
+    [InlineData(DiskChange.NoMark)]
+    [InlineData(DiskChange.ALinkToAFolderWithTheSameMark)]
+    public async Task ARecordingIsNotStartedOnADiskThatWasChangedSinceTheDriverLastLookedAtIt(DiskChange change)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        RecordingDisks disks = driver.Service<RecordingDisks>();
+        string name = (await disks.PrepareAsync("alpha")).Name!;
+
+        bench.ChangeTheDiskIn("alpha", change);
+
+        using HttpResponseMessage refused = await client.PostAsync(
+            DriverEndpoints.Sessions,
+            DriverUnderTest.Body(
+                DriverUnderTest.Recording("on-another-disk", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+            ),
+            Soon()
+        );
+
+        Assert.True(disks.TryResolve(name, out string? room));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            SessionRefusalTitles.OutputUnavailable,
+            (await DriverUnderTest.Read(refused, DriverJson.Context.DriverProblem))?.Title
+        );
+        Assert.DoesNotContain(
+            Directory.EnumerateFiles(bench.Root, "*", SearchOption.AllDirectories),
+            file => Path.GetFileName(file) == RecordingFile.Of("kept-1")
+        );
+        Assert.False(File.Exists(Path.Combine(room, RecordingFile.Of("kept-1"))));
+
+        TunerSessionManager sessions = driver.Service<TunerSessionManager>();
+
+        Assert.Empty(sessions.Sessions);
+        Assert.False(sessions.IsRecordingOn(name));
+
+        using IDisposable? free = sessions.ClaimForErasure("kept-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
     public async Task ADriverKnowsTheDisksThatWerePreparedBeforeItStarted()
     {
         using var bench = new DiskBench();
