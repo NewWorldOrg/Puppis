@@ -347,6 +347,59 @@ public sealed class RecordingMoverTests
     }
 
     [Fact]
+    public async Task ALinkWhereTheRecordingShouldBeIsNotCopied()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string outside = Path.Combine(bench.Disks.Root, "outside.bin");
+
+        File.WriteAllBytes(outside, MoveBench.Bytes(20));
+        File.CreateSymbolicLink(Kept(bench.From, "k-1"), outside);
+
+        MoveAnswer refused = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.SourceMissing, refused.Refusal);
+        Assert.Empty(Directory.GetFiles(bench.To, "*.ts"));
+        Assert.Empty(bench.Mover.Moves);
+    }
+
+    [Fact]
+    public async Task ALinkWhereTheRecordingWouldGoIsNotTakenForTheRecording()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+        string outside = Path.Combine(bench.Disks.Root, "outside.bin");
+
+        File.WriteAllBytes(outside, written);
+        File.CreateSymbolicLink(Kept(bench.To, "k-1"), outside);
+
+        MoveAnswer refused = await bench.Begin("k-1");
+        SourceErasure kept = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.TargetHoldsAnotherFile, refused.Refusal);
+        Assert.Equal(MoveRefusal.TargetNotInPlace, kept.Refusal);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+        Assert.NotNull(new FileInfo(Kept(bench.To, "k-1")).LinkTarget);
+    }
+
+    [Fact]
+    public async Task ALinkLeftUnderTheNameOfTheCopyIsRemovedAndWhatItPointsAtIsNotWrittenOver()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+        string outside = Path.Combine(bench.Disks.Root, "outside.bin");
+
+        File.WriteAllBytes(outside, [9, 9, 9]);
+        File.CreateSymbolicLink(Moving(bench.To, "k-1"), outside);
+
+        await bench.Begin("k-1");
+
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal([9, 9, 9], File.ReadAllBytes(outside));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Null(new FileInfo(Kept(bench.To, "k-1")).LinkTarget);
+    }
+
+    [Fact]
     public async Task ARecordingWithNoFileWhereItIsSaidToBeIsMissing()
     {
         await using MoveBench bench = await MoveBench.Start();

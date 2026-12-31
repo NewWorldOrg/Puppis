@@ -248,7 +248,7 @@ public sealed class RecordingMover(
 
         var placed = new FileInfo(Path.Combine(target, RecordingFile.Of(recordingId)));
 
-        if (!placed.Exists || placed.Length != kept.Length)
+        if (!placed.Exists || placed.LinkTarget is not null || placed.Length != kept.Length)
         {
             return new SourceErasure(
                 MoveRefusal.TargetNotInPlace,
@@ -348,19 +348,19 @@ public sealed class RecordingMover(
 
         var kept = new FileInfo(Path.Combine(from, RecordingFile.Of(request.RecordingId)));
 
-        if (!kept.Exists)
+        if (!kept.Exists || kept.LinkTarget is not null)
         {
             return Refused(MoveRefusal.SourceMissing, request, $"'{request.From}' holds no file of that recording");
         }
 
         var placed = new FileInfo(target);
 
-        if (placed.Exists && placed.Length != kept.Length)
+        if (placed.LinkTarget is not null || (placed.Exists && placed.Length != kept.Length))
         {
             return Refused(
                 MoveRefusal.TargetHoldsAnotherFile,
                 request,
-                $"'{request.To}' already holds a file of that name and of another size, which is left as it is"
+                $"'{request.To}' already holds something else under that name, which is left as it is"
             );
         }
 
