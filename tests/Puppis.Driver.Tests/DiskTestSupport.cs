@@ -8,6 +8,48 @@ using Puppis.Driver.Disks;
 
 namespace Puppis.Driver.Tests;
 
+public static class OddEntries
+{
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+
+    public static void Pipe(string path)
+    {
+        using var making = System.Diagnostics.Process.Start("mkfifo", [path]);
+
+        Assert.NotNull(making);
+        making.WaitForExit();
+
+        if (making.ExitCode is not 0 || !File.Exists(path))
+        {
+            throw new InvalidOperationException(
+                $"This test needs a named pipe at '{path}' to prove that looking at it does not wait for a writer, and mkfifo did not make one."
+            );
+        }
+    }
+
+    public static async Task<T> WithoutWaitingOn<T>(string pipe, Func<T> looking)
+    {
+        Task<T> looked = Task.Run(looking);
+
+        try
+        {
+            return await looked.WaitAsync(Patience);
+        }
+        finally
+        {
+            LetGoOf(looked, pipe);
+        }
+    }
+
+    private static void LetGoOf(Task stuck, string pipe)
+    {
+        if (!stuck.IsCompleted)
+        {
+            using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
+        }
+    }
+}
+
 public sealed class ScriptedMountTable : IMountTable
 {
     private readonly Lock gate = new();

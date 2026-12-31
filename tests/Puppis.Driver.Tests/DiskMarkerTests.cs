@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 using Puppis.Contracts;
@@ -179,6 +180,83 @@ public sealed partial class DiskMarkerTests
         File.WriteAllText(Path.Combine(disk, "carina", ".carina-disk"), "alpha-0a1b2c3d");
 
         Assert.Equal(DiskMark.Named("alpha-0a1b2c3d"), DiskMarker.Read(disk));
+    }
+
+    private static string MarkIn(string disk) =>
+        Path.Combine(Directory.CreateDirectory(Path.Combine(disk, "carina")).FullName, ".carina-disk");
+
+    [Fact]
+    public void AMarkThatIsALinkToAFileCarryingANameIsTakenAndTheLinkIsNotFollowed()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Path.Combine(bench.Root, "elsewhere");
+
+        File.WriteAllText(elsewhere, "alpha-0a1b2c3d\n");
+        File.CreateSymbolicLink(MarkIn(disk), elsewhere);
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Fact]
+    public void AMarkThatIsALinkToNothingIsTaken()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        File.CreateSymbolicLink(MarkIn(disk), Path.Combine(bench.Root, "nothing-here"));
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Fact]
+    public async Task AMarkThatIsAPipeIsTakenWithoutWaitingForAnybodyToWriteToIt()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string mark = MarkIn(disk);
+
+        OddEntries.Pipe(mark);
+
+        Assert.Equal(DiskMark.Taken, await OddEntries.WithoutWaitingOn(mark, () => DiskMarker.Read(disk)));
+    }
+
+    [Fact]
+    public void AMarkThatIsASocketIsTaken()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+
+        socket.Bind(new UnixDomainSocketEndPoint(MarkIn(disk)));
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Fact]
+    public void AFolderWhereTheMarkWouldBeIsTaken()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        Directory.CreateDirectory(MarkIn(disk));
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Theory]
+    [InlineData(64, true)]
+    [InlineData(65, false)]
+    [InlineData(128, false)]
+    [InlineData(129, false)]
+    public void AMarkIsANameOnlyUpToTheLengthANameMayHave(int characters, bool named)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        File.WriteAllText(MarkIn(disk), new string('a', characters) + "\n");
+
+        Assert.Equal(named ? DiskMark.Named(new string('a', characters)) : DiskMark.Taken, DiskMarker.Read(disk));
     }
 
     [GeneratedRegex("^-[0-9a-f]{8}$")]

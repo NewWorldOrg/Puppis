@@ -168,6 +168,84 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public void AnOrdinaryFileIsReadFromItsStart()
+    {
+        File.WriteAllBytes(At("file"), [1, 2, 3]);
+
+        UnixReading read = UnixFile.ReadRegularFile(At("file"), 8);
+
+        Assert.Equal(UnixEntryKind.RegularFile, read.Kind);
+        Assert.Equal([1, 2, 3], read.Bytes);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void NoMoreIsReadOfAFileThanWasAskedFor(int atMost)
+    {
+        File.WriteAllBytes(At("file"), [1, 2, 3, 4, 5, 6, 7, 8]);
+
+        UnixReading read = UnixFile.ReadRegularFile(At("file"), atMost);
+
+        Assert.Equal(UnixEntryKind.RegularFile, read.Kind);
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }[..atMost], read.Bytes);
+    }
+
+    [Fact]
+    public void AnEmptyFileIsReadAsNothing()
+    {
+        File.WriteAllBytes(At("file"), []);
+
+        Assert.Equal(UnixEntryKind.RegularFile, UnixFile.ReadRegularFile(At("file"), 8).Kind);
+        Assert.Empty(UnixFile.ReadRegularFile(At("file"), 8).Bytes);
+    }
+
+    [Fact]
+    public void AFileThatIsNotThereIsMissingWhenItIsRead()
+    {
+        File.WriteAllText(At("file"), "x");
+
+        Assert.Equal(UnixEntryKind.Missing, UnixFile.ReadRegularFile(At("absent"), 8).Kind);
+        Assert.Equal(UnixEntryKind.Missing, UnixFile.ReadRegularFile(Path.Combine(At("file"), "below"), 8).Kind);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinkIsNotFollowedToWhatItWouldRead(bool toSomething)
+    {
+        File.WriteAllBytes(At("file"), [1, 2, 3]);
+        File.CreateSymbolicLink(At("link"), toSomething ? At("file") : At("absent"));
+
+        UnixReading read = UnixFile.ReadRegularFile(At("link"), 8);
+
+        Assert.Equal(UnixEntryKind.Other, read.Kind);
+        Assert.Empty(read.Bytes);
+    }
+
+    [Fact]
+    public async Task APipeIsNotWaitedOnAndNothingIsReadFromIt()
+    {
+        OddEntries.Pipe(At("pipe"));
+
+        UnixReading read = await OddEntries.WithoutWaitingOn(At("pipe"), () => UnixFile.ReadRegularFile(At("pipe"), 8));
+
+        Assert.Equal(UnixEntryKind.Other, read.Kind);
+        Assert.Empty(read.Bytes);
+    }
+
+    [Fact]
+    public void ASocketAndAFolderAreNotReadEither()
+    {
+        LeaveBoundSocket(At("bound.sock"));
+        Directory.CreateDirectory(At("folder"));
+
+        Assert.Equal(UnixEntryKind.Other, UnixFile.ReadRegularFile(At("bound.sock"), 8).Kind);
+        Assert.Equal(UnixEntryKind.Directory, UnixFile.ReadRegularFile(At("folder"), 8).Kind);
+    }
+
+    [Fact]
     public void AFolderIsFlushedToDisk()
     {
         File.WriteAllText(At("file"), "x");

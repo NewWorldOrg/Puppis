@@ -1,3 +1,5 @@
+using System.Text;
+
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Ipc;
@@ -62,13 +64,11 @@ public static class DiskMarker
             return File.Exists(directory) ? DiskMark.Taken : DiskMark.None;
         }
 
-        var mark = new FileInfo(Path.Combine(directory, FileName));
+        UnixReading mark = UnixFile.ReadRegularFile(Path.Combine(directory, FileName), LongestMark + 1);
 
-        if (mark.Exists)
+        if (mark.Kind is not UnixEntryKind.Missing)
         {
-            return mark.Length <= LongestMark && NameIn(File.ReadAllText(mark.FullName)) is { } name
-                ? DiskMark.Named(name)
-                : DiskMark.Taken;
+            return NameIn(mark) is { } name ? DiskMark.Named(name) : DiskMark.Taken;
         }
 
         return Directory
@@ -88,8 +88,14 @@ public static class DiskMarker
         UnixFile.FlushDirectory(mountPoint);
     }
 
-    private static string? NameIn(string written)
+    private static string? NameIn(UnixReading mark)
     {
+        if (mark.Kind is not UnixEntryKind.RegularFile || mark.Bytes.Length > LongestMark)
+        {
+            return null;
+        }
+
+        string written = Encoding.ASCII.GetString(mark.Bytes);
         string name = written.EndsWith('\n') ? written[..^1] : written;
 
         return WireName.IsUsable(name) && !name.StartsWith('.') ? name : null;

@@ -27,12 +27,30 @@ public readonly record struct UnixEntry(
     public static readonly UnixEntry Unreadable = new(UnixPathKind.Unreadable, default, 0, 0);
 }
 
+public enum UnixEntryKind
+{
+    Missing,
+
+    Directory,
+
+    RegularFile,
+
+    Other,
+}
+
+public readonly record struct UnixReading(UnixEntryKind Kind, byte[] Bytes)
+{
+    public static UnixReading Of(UnixEntryKind kind) => new(kind, []);
+}
+
 public static partial class UnixFile
 {
     private const int StatBufferSize = 256;
 
     private const uint FileTypeMask = 0xF000;
     private const uint SocketFileType = 0xC000;
+    private const uint DirectoryFileType = 0x4000;
+    private const uint RegularFileType = 0x8000;
     private const uint PermissionMask = 0x0FFF;
 
     private const int DeviceAt = 0;
@@ -41,9 +59,14 @@ public static partial class UnixFile
     private const uint LeaveTheOwnerAlone = uint.MaxValue;
 
     private const int NoSuchEntry = 2;
+    private const int Interrupted = 4;
+    private const int NoSuchDeviceOrAddress = 6;
     private const int NotADirectory = 20;
+    private const int TooManyLinks = 40;
 
     private const int ReadOnly = 0;
+    private const int NoControllingTerminal = 0x100;
+    private const int NonBlocking = 0x800;
     private const int CloseOnExec = 0x80000;
     private const int AdviseNotNeeded = 4;
 
@@ -109,6 +132,36 @@ public static partial class UnixFile
         return first == second;
     }
 
+    public static UnixReading ReadRegularFile(string path, int atMost)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(atMost);
+
+        if (DoNotFollow is not { } doNotFollow)
+        {
+            throw new IOException($"'{path}' is not read on this architecture, where a link could not be refused.");
+        }
+
+        int descriptor = Open(path, ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec | doNotFollow);
+
+        if (descriptor < 0)
+        {
+            return Unopened(path, Marshal.GetLastPInvokeError());
+        }
+
+        try
+        {
+            UnixEntryKind kind = KindBehind(descriptor, path);
+
+            return kind is UnixEntryKind.RegularFile
+                ? new UnixReading(kind, StartOf(descriptor, atMost, path))
+                : UnixReading.Of(kind);
+        }
+        finally
+        {
+            _ = Close(descriptor);
+        }
+    }
+
     public static bool ForgetCached(SafeFileHandle file) => Advise(file, 0, 0, AdviseNotNeeded) is 0;
 
     public static int SyncDirectory(string path)
@@ -140,6 +193,65 @@ public static partial class UnixFile
 
     public static string Octal(UnixFileMode permissions) =>
         Convert.ToString((int)permissions, 8).PadLeft(4, '0');
+
+    private static int? DoNotFollow =>
+        RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => 0x20000,
+            Architecture.Arm64 => 0x8000,
+            _ => null,
+        };
+
+    private static UnixReading Unopened(string path, int error) =>
+        error switch
+        {
+            NoSuchEntry or NotADirectory => UnixReading.Of(UnixEntryKind.Missing),
+            TooManyLinks or NoSuchDeviceOrAddress => UnixReading.Of(UnixEntryKind.Other),
+            _ => throw new IOException($"'{path}' could not be opened to be read (error {error})."),
+        };
+
+    private static UnixEntryKind KindBehind(int descriptor, string path)
+    {
+        byte[] buffer = new byte[StatBufferSize];
+
+        if (!TryFieldOffsets(out int modeAt, out _, out _) || StatOfOpen(descriptor, buffer) is not 0)
+        {
+            throw new IOException($"'{path}' was opened, but what kind of entry it is could not be read.");
+        }
+
+        return KindOf(BitConverter.ToUInt32(buffer, modeAt));
+    }
+
+    private static UnixEntryKind KindOf(uint mode) =>
+        (mode & FileTypeMask) switch
+        {
+            DirectoryFileType => UnixEntryKind.Directory,
+            RegularFileType => UnixEntryKind.RegularFile,
+            _ => UnixEntryKind.Other,
+        };
+
+    private static byte[] StartOf(int descriptor, int atMost, string path)
+    {
+        byte[] buffer = new byte[atMost];
+        int filled = 0;
+
+        while (filled < atMost)
+        {
+            nint read = Read(descriptor, ref buffer[filled], atMost - filled);
+
+            if (read is 0)
+            {
+                break;
+            }
+
+            filled += read > 0 ? (int)read : Unread(path, Marshal.GetLastPInvokeError());
+        }
+
+        return buffer[..filled];
+    }
+
+    private static int Unread(string path, int error) =>
+        error is Interrupted ? 0 : throw new IOException($"'{path}' could not be read (error {error}).");
 
     private static (ulong Device, ulong Inode)? Identity(string path)
     {
@@ -216,6 +328,12 @@ public static partial class UnixFile
         SetLastError = true
     )]
     private static partial int Open(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static partial int StatOfOpen(int descriptor, byte[] buffer);
+
+    [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
+    private static partial nint Read(int descriptor, ref byte buffer, nint count);
 
     [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
     private static partial int Sync(int descriptor);
