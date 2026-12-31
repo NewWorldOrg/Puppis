@@ -16,6 +16,15 @@ public static class MovingFile
     public const string Prefix = ".carina-moving.";
 
     public static string Of(string recordingId) => Prefix + RecordingFile.Of(recordingId);
+
+    public static string? RecordingOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.StartsWith(Prefix, StringComparison.Ordinal)
+            ? StrayFileEraser.RecordingNamedBy(path[Prefix.Length..])
+            : null;
+    }
 }
 
 public sealed record MovePace(int ChunkBytes, long FlushBytes, long BytesPerSecond)

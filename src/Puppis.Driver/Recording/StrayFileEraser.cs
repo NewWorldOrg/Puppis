@@ -90,7 +90,7 @@ public sealed class StrayFileEraser(
             );
         }
 
-        string? recordingId = RecordingNamedBy(request.Path);
+        string? recordingId = RecordingNamedBy(request.Path) ?? MovingFile.RecordingOf(request.Path);
         using IDisposable? claim = recordingId is null
             ? null
             : sessions.ClaimForErasure(recordingId);
@@ -99,8 +99,8 @@ public sealed class StrayFileEraser(
         {
             return FileErasure.Refused(
                 ErasureRefusal.BeingWritten,
-                $"'{request.Path}' is the file of recording '{recordingId}', which is being written, so it "
-                    + "stays where it is."
+                $"'{request.Path}' is a file of recording '{recordingId}', which is being written or moved, so "
+                    + "it stays where it is."
             );
         }
 

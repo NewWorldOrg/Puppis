@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 
+using Microsoft.Extensions.Logging.Abstractions;
+
 using Puppis.Contracts;
 using Puppis.Driver.Disks;
 using Puppis.Driver.Recording;
@@ -70,6 +72,75 @@ public sealed class RecordingMoverTests
         Assert.False(File.Exists(Kept(bench.To, "k-1")));
         Assert.False(RecordingEraser.NamesARecordingFile(".carina-moving.k-1"));
         Assert.Null(StrayFileEraser.RecordingNamedBy(".carina-moving.k-1.ts"));
+    }
+
+    private static FileErasure EraseAsFound(MoveBench bench, string outputRoot, string room, string path)
+    {
+        var found = new FileInfo(Path.Combine(room, path));
+        var eraser = new StrayFileEraser(bench.Places, bench.Sessions, NullLogger<StrayFileEraser>.Instance);
+
+        return eraser.Erase(
+            new StrayFileErasureRequest
+            {
+                OutputRoot = outputRoot,
+                Path = path,
+                SizeBytes = found.Length,
+                LastWrittenAt = StrayFileStamp.Truncated(found.LastWriteTimeUtc),
+            }
+        );
+    }
+
+    [Fact]
+    public async Task WhatIsBeingCopiedOfARecordingIsNotRemovedAsAFileNobodyOwns()
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+        byte[] written = bench.Holding("k-1");
+
+        files.HoldWriting();
+        await bench.Begin("k-1");
+        Eventually(() => files.WritesHeld > 0, "The copy never came to its first write.");
+
+        FileErasure refused = EraseAsFound(bench, MoveBench.Shelf, bench.To, ".carina-moving.k-1.ts");
+        bool stayed = File.Exists(Moving(bench.To, "k-1"));
+
+        files.ReleaseWriting();
+
+        RecordingMoveDto ended = bench.RunToTheEnd();
+
+        Assert.Equal(ErasureRefusal.BeingWritten, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+        Assert.True(stayed);
+        Assert.Equal(MoveStates.Placed, ended.State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhatAMoveThatIsOverLeftBehindIsRemovedAsAFileNobodyOwns()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        File.WriteAllBytes(Moving(bench.To, "k-9"), [1, 2, 3]);
+
+        FileErasure erased = EraseAsFound(bench, MoveBench.Shelf, bench.To, ".carina-moving.k-9.ts");
+
+        Assert.Equal(ErasureRefusal.None, erased.Refusal);
+        Assert.True(erased.FileRemoved);
+        Assert.False(File.Exists(Moving(bench.To, "k-9")));
+    }
+
+    [Theory]
+    [InlineData(".carina-moving.k-1.ts", "k-1")]
+    [InlineData("k-1.ts", null)]
+    [InlineData(".carina-moving.k-1", null)]
+    [InlineData(".carina-moving..k-1.ts", null)]
+    [InlineData(".carina-moving.ts", null)]
+    [InlineData("below/.carina-moving.k-1.ts", null)]
+    [InlineData(".carina-moving.below/k-1.ts", null)]
+    public void OnlyWhatACopyIsWrittenToNamesTheRecordingBeingMoved(string path, string? recordingId)
+    {
+        Assert.Equal(recordingId, MovingFile.RecordingOf(path));
     }
 
     [Fact]
