@@ -96,6 +96,21 @@ public sealed class MovesApiTests
     }
 
     [Fact]
+    public async Task TheDriverSaysItFindsDisksAndMovesRecordings()
+    {
+        using var bench = new DiskBench();
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+
+        using HttpResponseMessage response = await client.GetAsync(DriverEndpoints.Health, Soon());
+
+        DriverHello? hello = await DriverUnderTest.Read(response, DriverJson.Context.DriverHello);
+
+        Assert.Contains(DriverCapabilities.RecordingDisks, hello!.Capabilities);
+    }
+
+    [Fact]
     public async Task BeforeAnythingIsMovedTheListIsEmpty()
     {
         using var bench = new DiskBench();

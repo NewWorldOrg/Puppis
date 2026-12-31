@@ -3,6 +3,12 @@ namespace Puppis.Contracts.Tests;
 public sealed class RecordingDisksTests
 {
     [Fact]
+    public void OneCapabilityStandsForTheDisksAndTheMoves()
+    {
+        Assert.Equal("recordingDisks", DriverCapabilities.RecordingDisks);
+    }
+
+    [Fact]
     public void WhatKeepsADiskFromBeingUsedIsSpelledThisWay()
     {
         Assert.Equal("noRoomLeft", DiskProblems.NoRoomLeft);

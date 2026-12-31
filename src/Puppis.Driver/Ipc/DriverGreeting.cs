@@ -32,6 +32,7 @@ public static class DriverGreeting
         DriverCapabilities.SessionReplacement,
         DriverCapabilities.Logs,
         DriverCapabilities.PreviousBootLogs,
+        DriverCapabilities.RecordingDisks,
         .. SignalQualityMetrics.All.Select(DriverCapabilities.SignalQualityMetric),
         .. SessionPurposes.Capabilities,
     ];
