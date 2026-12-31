@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Puppis.Contracts;
 using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Ipc;
 using Puppis.Driver.Recording;
 using Puppis.Driver.Sessions;
@@ -439,7 +440,7 @@ public sealed class RecordingErasureApiTests
         );
 
         return new RecordingEraser(
-            configuration,
+            new RecordingDisks(configuration),
             new TunerSessionManager(
                 configuration,
                 new ScriptedTunerDeviceFactory(),

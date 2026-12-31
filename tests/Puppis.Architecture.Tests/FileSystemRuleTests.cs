@@ -18,6 +18,8 @@ public sealed class FileSystemRuleTests
         "/Puppis.Driver/Descrambling/PcscLibrary.cs NativeLibrary",
         "/Puppis.Driver/Descrambling/SectionCollector.cs .CopyTo(",
         "/Puppis.Driver/Descrambling/TransportStreamDescrambler.cs .CopyTo(",
+        "/Puppis.Driver/Disks/DiskMarker.cs .Replace(",
+        "/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory",
         "/Puppis.Driver/Ipc/DriverSocket.cs File.Delete",
         "/Puppis.Driver/Ipc/DriverSocket.cs File.SetUnixFileMode",
         "/Puppis.Driver/Ipc/StorageViews.cs File.Delete",
@@ -98,6 +100,28 @@ public sealed class FileSystemRuleTests
                     || entry.EndsWith("NativeLibrary", StringComparison.Ordinal)
                     || entry.EndsWith("DllImport", StringComparison.Ordinal))
                 .ToArray());
+    }
+
+    [Fact]
+    public void TheOnlyThingPutOnADiskThatWasFoundIsTheFolderAndTheMarkInIt()
+    {
+        string source = File.ReadAllText(Path.Combine(
+            RepositoryLayout.SourceDirectory,
+            "Puppis.Driver",
+            "Disks",
+            "DiskMarker.cs"));
+
+        Assert.Equal(
+            [
+                "/Puppis.Driver/Disks/DiskMarker.cs .Replace(",
+                "/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory",
+            ],
+            Inventory.Where(entry => entry.StartsWith("/Puppis.Driver/Disks/", StringComparison.Ordinal)).ToArray());
+        Assert.Contains("Directory.CreateDirectory(directory);", source, StringComparison.Ordinal);
+        Assert.Contains("AtomicFile.Replace(Path.Combine(directory, FileName), name + \"\\n\");", source, StringComparison.Ordinal);
+        Assert.Equal(
+            source.Split("AtomicFile.Replace(").Length,
+            source.Split(".Replace(").Length);
     }
 
     [Fact]

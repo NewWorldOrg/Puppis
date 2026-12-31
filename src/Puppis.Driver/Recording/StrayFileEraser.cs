@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
-using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver.Recording;
 
 public sealed class StrayFileEraser(
-    DriverConfiguration configuration,
+    RecordingDisks disks,
     TunerSessionManager sessions,
     ILogger<StrayFileEraser> logger
 )
@@ -62,12 +62,9 @@ public sealed class StrayFileEraser(
             );
         }
 
-        if (!configuration.TryResolveOutputRoot(request.OutputRoot, out string? room))
+        if (!disks.TryResolve(request.OutputRoot, out string? room))
         {
-            string declared = string.Join(
-                ", ",
-                (configuration.OutputRoots ?? []).Select(root => root?.Name)
-            );
+            string declared = string.Join(", ", disks.Names);
 
             return FileErasure.Refused(
                 ErasureRefusal.UnknownOutputRoot,

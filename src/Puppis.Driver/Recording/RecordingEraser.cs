@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging;
 
 using Puppis.Contracts;
-using Puppis.Driver.Configuration;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Sessions;
 
 namespace Puppis.Driver.Recording;
@@ -61,7 +61,7 @@ public sealed record FileErasure
 }
 
 public sealed class RecordingEraser(
-    DriverConfiguration configuration,
+    RecordingDisks disks,
     TunerSessionManager sessions,
     ILogger<RecordingEraser> logger
 )
@@ -91,12 +91,9 @@ public sealed class RecordingEraser(
             );
         }
 
-        if (!configuration.TryResolveOutputRoot(outputRoot, out string? room))
+        if (!disks.TryResolve(outputRoot, out string? room))
         {
-            string declared = string.Join(
-                ", ",
-                (configuration.OutputRoots ?? []).Select(root => root?.Name)
-            );
+            string declared = string.Join(", ", disks.Names);
 
             return FileErasure.Refused(
                 ErasureRefusal.UnknownOutputRoot,

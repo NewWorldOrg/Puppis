@@ -1,0 +1,94 @@
+using Puppis.Contracts;
+using Puppis.Driver.Configuration;
+
+namespace Puppis.Driver.Disks;
+
+public enum DiskMarking
+{
+    None = 0,
+
+    Named = 1,
+
+    Taken = 2,
+}
+
+public readonly record struct DiskMark(DiskMarking State, string? Name)
+{
+    public static readonly DiskMark None = new(DiskMarking.None, null);
+
+    public static readonly DiskMark Taken = new(DiskMarking.Taken, null);
+
+    public static DiskMark Named(string name) => new(DiskMarking.Named, name);
+}
+
+public static class DiskMarker
+{
+    public const string FolderName = "carina";
+
+    public const string FileName = ".carina-disk";
+
+    public const string HalfWrittenPrefix = "." + FileName + ".";
+
+    public const string NameWithNothingKept = "disk";
+
+    public const int KeptCharacters = 40;
+
+    public const int RandomCharacters = 8;
+
+    private const int LongestMark = 2 * 64;
+
+    public static string DirectoryOn(string mountPoint) => Path.Combine(mountPoint, FolderName);
+
+    public static string NameFor(string folder)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+
+        char[] kept =
+        [
+            .. folder.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_').Take(KeptCharacters),
+        ];
+        string stem = kept.Length is 0 ? NameWithNothingKept : new string(kept);
+
+        return $"{stem}-{Guid.NewGuid().ToString("N")[..RandomCharacters]}";
+    }
+
+    public static DiskMark Read(string mountPoint)
+    {
+        string directory = DirectoryOn(mountPoint);
+
+        if (!Directory.Exists(directory))
+        {
+            return File.Exists(directory) ? DiskMark.Taken : DiskMark.None;
+        }
+
+        var mark = new FileInfo(Path.Combine(directory, FileName));
+
+        if (mark.Exists)
+        {
+            return mark.Length <= LongestMark && NameIn(File.ReadAllText(mark.FullName)) is { } name
+                ? DiskMark.Named(name)
+                : DiskMark.Taken;
+        }
+
+        return Directory
+            .EnumerateFileSystemEntries(directory)
+            .All(entry => Path.GetFileName(entry).StartsWith(HalfWrittenPrefix, StringComparison.Ordinal))
+            ? DiskMark.None
+            : DiskMark.Taken;
+    }
+
+    public static void Write(string mountPoint, string name)
+    {
+        string directory = DirectoryOn(mountPoint);
+
+        Directory.CreateDirectory(directory);
+        AtomicFile.Replace(Path.Combine(directory, FileName), name + "\n");
+    }
+
+    private static string? NameIn(string written)
+    {
+        string name = written.EndsWith('\n') ? written[..^1] : written;
+
+        return WireName.IsUsable(name) && !name.StartsWith('.') ? name : null;
+    }
+}

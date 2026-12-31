@@ -8,6 +8,7 @@ using Puppis.Contracts;
 using Puppis.Driver.Configuration;
 using Puppis.Driver.Descrambling;
 using Puppis.Driver.Diagnostics;
+using Puppis.Driver.Disks;
 using Puppis.Driver.Events;
 using Puppis.Driver.Reception;
 using Puppis.Driver.Recording;
@@ -34,7 +35,8 @@ public sealed class TunerSessionManager(
     TimeSpan? openLimit = null,
     ReceptionBook? reception = null,
     TimeSpan? measurementStopLimit = null,
-    TableMemory? serviceTables = null
+    TableMemory? serviceTables = null,
+    RecordingDisks? disks = null
 ) : IHostedService
 {
     public const int RetainedSessions = 64;
@@ -55,6 +57,7 @@ public sealed class TunerSessionManager(
         DvbTunerSettings.Default.BytePatience + TimeSpan.FromSeconds(3);
 
     private readonly TableMemory tables = serviceTables ?? new TableMemory();
+    private readonly RecordingDisks places = disks ?? new RecordingDisks(configuration);
 
     private readonly ConcurrentDictionary<SessionId, TunerSession> sessions = [];
     private readonly ConcurrentDictionary<SessionId, TaskCompletionSource> starting = [];
@@ -691,17 +694,14 @@ public sealed class TunerSessionManager(
             return true;
         }
 
-        if (configuration.TryResolveOutputRoot(request.OutputRoot, out string? resolved))
+        if (places.TryResolve(request.OutputRoot, out string? resolved))
         {
             directory = resolved;
 
             return true;
         }
 
-        string declared = string.Join(
-            ", ",
-            (configuration.OutputRoots ?? []).Select(root => root.Name)
-        );
+        string declared = string.Join(", ", places.Names);
 
         refusal = SessionStart.Refused(
             SessionRefusal.UnknownOutputRoot,
