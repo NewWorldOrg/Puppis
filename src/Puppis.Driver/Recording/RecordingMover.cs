@@ -301,7 +301,7 @@ public sealed class RecordingMover(
 
         var placed = new FileInfo(Path.Combine(target, RecordingFile.Of(recordingId)));
 
-        if (!placed.Exists || placed.LinkTarget is not null || placed.Length != kept.Length)
+        if (UnixFile.WhatStandsAt(placed.FullName) is not UnixEntryKind.RegularFile || placed.Length != kept.Length)
         {
             return new SourceErasure(
                 MoveRefusal.TargetNotInPlace,
@@ -473,14 +473,17 @@ public sealed class RecordingMover(
 
         var kept = new FileInfo(Path.Combine(from, RecordingFile.Of(request.RecordingId)));
 
-        if (!kept.Exists || kept.LinkTarget is not null)
+        if (UnixFile.WhatStandsAt(kept.FullName) is not UnixEntryKind.RegularFile)
         {
             return Refused(MoveRefusal.SourceMissing, request, $"'{request.From}' holds no file of that recording");
         }
 
         var placed = new FileInfo(target);
 
-        if (placed.LinkTarget is not null || (placed.Exists && placed.Length != kept.Length))
+        if (
+            UnixFile.WhatStandsAt(target) is not (UnixEntryKind.Missing or UnixEntryKind.RegularFile)
+            || (placed.Exists && placed.Length != kept.Length)
+        )
         {
             return Refused(
                 MoveRefusal.TargetHoldsAnotherFile,

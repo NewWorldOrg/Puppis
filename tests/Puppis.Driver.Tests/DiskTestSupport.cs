@@ -41,11 +41,36 @@ public static class OddEntries
         }
     }
 
+    public static async Task<T> WithoutWaitingToWriteTo<T>(string pipe, Task<T> asked)
+    {
+        try
+        {
+            return await asked.WaitAsync(Patience);
+        }
+        finally
+        {
+            LetGoOfAWriter(asked, pipe);
+        }
+    }
+
+    public static void LetGoOfAReader(string pipe)
+    {
+        using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
+    }
+
     private static void LetGoOf(Task stuck, string pipe)
     {
         if (!stuck.IsCompleted)
         {
-            using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
+            LetGoOfAReader(pipe);
+        }
+    }
+
+    private static void LetGoOfAWriter(Task stuck, string pipe)
+    {
+        if (!stuck.IsCompleted)
+        {
+            using FileStream reader = new(pipe, FileMode.Open, FileAccess.Read);
         }
     }
 }

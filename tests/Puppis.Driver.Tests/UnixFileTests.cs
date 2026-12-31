@@ -368,6 +368,29 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatStandsAtAPathIsToldWithoutFollowingALinkOrWaitingOnAPipe()
+    {
+        Directory.CreateDirectory(At("folder"));
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
+        File.CreateSymbolicLink(In("to-a-file"), In("file"));
+        File.CreateSymbolicLink(In("to-nothing"), In("absent"));
+        LeaveBoundSocket(In("bound.sock"));
+        OddEntries.Pipe(In("pipe"));
+
+        Assert.Equal(UnixEntryKind.RegularFile, UnixFile.WhatStandsAt(In("file")));
+        Assert.Equal(UnixEntryKind.Directory, UnixFile.WhatStandsAt(At("folder")));
+        Assert.Equal(UnixEntryKind.Missing, UnixFile.WhatStandsAt(In("absent")));
+        Assert.Equal(UnixEntryKind.Other, UnixFile.WhatStandsAt(In("to-a-file")));
+        Assert.Equal(UnixEntryKind.Other, UnixFile.WhatStandsAt(In("to-nothing")));
+        Assert.Equal(UnixEntryKind.Other, UnixFile.WhatStandsAt(In("bound.sock")));
+        Assert.Equal(UnixEntryKind.Other, UnixFile.WhatStandsAt(Path.Combine(In("file"), "below")));
+        Assert.Equal(
+            UnixEntryKind.Other,
+            await OddEntries.WithoutWaitingOn(In("pipe"), () => UnixFile.WhatStandsAt(In("pipe")))
+        );
+    }
+
+    [Fact]
     public void AFolderIsFlushedToDisk()
     {
         File.WriteAllText(At("file"), "x");

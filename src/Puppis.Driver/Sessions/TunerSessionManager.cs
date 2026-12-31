@@ -1767,6 +1767,7 @@ public sealed class TunerSessionManager(
 
         try
         {
+            OutputRoom.RefuseWhatIsNoFile(places, directory, outputRoot, recordingId);
             writer = writerFactory.Open(directory, recordingId);
 
             return null;

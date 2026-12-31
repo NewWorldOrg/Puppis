@@ -138,6 +138,27 @@ public static partial class UnixFile
         return first == second;
     }
 
+    public static UnixEntryKind WhatStandsAt(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        int pinned = Open(path, PathOnly | CloseOnExec | DoNotFollow(path));
+
+        if (pinned < 0)
+        {
+            return WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other);
+        }
+
+        try
+        {
+            return KindBehind(pinned, path);
+        }
+        finally
+        {
+            _ = Close(pinned);
+        }
+    }
+
     public static HeldFolder HoldOwnFolder(string holder, string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(holder);

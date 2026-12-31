@@ -457,6 +457,64 @@ public sealed class RecordingMoverTests
     }
 
     [Fact]
+    public async Task APipeWhereTheRecordingShouldBeIsNotOpenedToBeCopied()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string pipe = Kept(bench.From, "k-1");
+
+        OddEntries.Pipe(pipe);
+
+        MoveAnswer refused = await bench.Begin("k-1");
+        bool begun = bench.Mover.Moves.Count > 0;
+
+        if (begun)
+        {
+            OddEntries.LetGoOfAReader(pipe);
+        }
+
+        Assert.Equal(MoveRefusal.SourceMissing, refused.Refusal);
+        Assert.False(begun);
+        Assert.Empty(Directory.GetFiles(bench.To, "*.ts"));
+    }
+
+    [Fact]
+    public async Task APipeWhereTheRecordingWouldGoIsNotOpenedToBeComparedWithAnEmptyRecording()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        string pipe = Kept(bench.To, "k-1");
+
+        bench.Holding("k-1", bytes: 0);
+        OddEntries.Pipe(pipe);
+
+        MoveAnswer refused = await bench.Begin("k-1");
+        SourceErasure kept = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+        bool begun = bench.Mover.Moves.Count > 0;
+
+        if (begun)
+        {
+            OddEntries.LetGoOfAReader(pipe);
+        }
+
+        Assert.Equal(MoveRefusal.TargetHoldsAnotherFile, refused.Refusal);
+        Assert.False(begun);
+        Assert.Equal(MoveRefusal.TargetNotInPlace, kept.Refusal);
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task AFolderWhereTheRecordingShouldBeIsNotARecordingToMove()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        Directory.CreateDirectory(Kept(bench.From, "k-1"));
+
+        MoveAnswer refused = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.SourceMissing, refused.Refusal);
+        Assert.Empty(bench.Mover.Moves);
+    }
+
+    [Fact]
     public async Task ALinkLeftUnderTheNameOfTheCopyIsRemovedAndWhatItPointsAtIsNotWrittenOver()
     {
         await using MoveBench bench = await MoveBench.Start();

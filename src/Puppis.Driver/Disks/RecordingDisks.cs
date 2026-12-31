@@ -122,6 +122,9 @@ public sealed class RecordingDisks(
             && IsCalled(carried, name);
     }
 
+    public bool IsOnAFoundDisk(string? name) =>
+        !configuration.TryResolveOutputRoot(name, out _) && TryResolve(name, out _);
+
     public bool MeasurementIsOverdue(string? name)
     {
         lock (gate)

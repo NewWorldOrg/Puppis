@@ -577,6 +577,136 @@ public sealed class RecordingDisksTests
         Assert.NotNull(free);
     }
 
+    private static async Task NothingWasStarted(DriverUnderTest driver, HttpResponseMessage refused, string name)
+    {
+        TunerSessionManager sessions = driver.Service<TunerSessionManager>();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            SessionRefusalTitles.OutputUnavailable,
+            (await DriverUnderTest.Read(refused, DriverJson.Context.DriverProblem))?.Title
+        );
+        Assert.Empty(sessions.Sessions);
+        Assert.False(sessions.IsRecordingOn(name));
+
+        using IDisposable? free = sessions.ClaimForErasure("kept-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARecordingIsNotStartedThroughALinkLeftUnderItsNameOnAPreparedDisk(bool toSomething)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string outside = Path.Combine(bench.Root, "outside.bin");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+
+        if (toSomething)
+        {
+            File.WriteAllBytes(outside, [9, 9, 9]);
+        }
+
+        File.CreateSymbolicLink(Path.Combine(disk, "carina", RecordingFile.Of("kept-1")), outside);
+
+        using HttpResponseMessage refused = await client.PostAsync(
+            DriverEndpoints.Sessions,
+            DriverUnderTest.Body(
+                DriverUnderTest.Recording("through-a-link", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+            ),
+            Soon()
+        );
+
+        await NothingWasStarted(driver, refused, name);
+        Assert.Equal(toSomething, File.Exists(outside));
+        Assert.Equal(toSomething ? [9, 9, 9] : [], toSomething ? File.ReadAllBytes(outside) : []);
+    }
+
+    [Fact]
+    public async Task ARecordingIsNotStartedOnAPipeLeftUnderItsNameOnAPreparedDiskAndNothingWaitsToWriteToIt()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+        string pipe = Path.Combine(disk, "carina", RecordingFile.Of("kept-1"));
+
+        OddEntries.Pipe(pipe);
+
+        using HttpResponseMessage refused = await OddEntries.WithoutWaitingToWriteTo(
+            pipe,
+            client.PostAsync(
+                DriverEndpoints.Sessions,
+                DriverUnderTest.Body(
+                    DriverUnderTest.Recording("on-a-pipe", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+                ),
+                CancellationToken.None
+            )
+        );
+
+        await NothingWasStarted(driver, refused, name);
+    }
+
+    [Fact]
+    public async Task ARecordingIsNotStartedWhereAFolderStandsUnderItsNameOnAPreparedDisk()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+
+        Directory.CreateDirectory(Path.Combine(disk, "carina", RecordingFile.Of("kept-1")));
+
+        using HttpResponseMessage refused = await client.PostAsync(
+            DriverEndpoints.Sessions,
+            DriverUnderTest.Body(
+                DriverUnderTest.Recording("on-a-folder", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+            ),
+            Soon()
+        );
+
+        await NothingWasStarted(driver, refused, name);
+    }
+
+    [Fact]
+    public async Task ARecordingCarriesOnInTheFileItAlreadyHasOnAPreparedDisk()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+        string recorded = Path.Combine(disk, "carina", RecordingFile.Of("kept-1"));
+
+        File.WriteAllBytes(recorded, [1, 2, 3]);
+
+        using HttpResponseMessage started = await client.PostAsync(
+            DriverEndpoints.Sessions,
+            DriverUnderTest.Body(
+                DriverUnderTest.Recording("carried-on", DateTimeOffset.UtcNow.AddMinutes(5), name, "kept-1")
+            ),
+            Soon()
+        );
+        using HttpResponseMessage ended = await client.DeleteAsync(
+            $"{DriverEndpoints.Sessions}/carried-on?reason=test",
+            Soon()
+        );
+
+        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+        Assert.True(ended.IsSuccessStatusCode);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(recorded)[..3]);
+    }
+
     [Fact]
     public async Task ADriverKnowsTheDisksThatWerePreparedBeforeItStarted()
     {
