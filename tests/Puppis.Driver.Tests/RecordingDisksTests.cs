@@ -700,6 +700,40 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
+    public async Task AFileNobodyOwnsOnADiskWhoseFolderHasGoneIsOutOfReachAndNotTakenForTheMark()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        string name = (await driver.Service<RecordingDisks>().PrepareAsync("alpha")).Name!;
+
+        Directory.Delete(Path.Combine(disk, "carina"), recursive: true);
+
+        using HttpResponseMessage refused = await client.PostAsync(
+            DriverEndpoints.StrayFiles,
+            JsonContent.Create(
+                new StrayFileErasureRequest
+                {
+                    OutputRoot = name,
+                    Path = "left-behind.bin",
+                    SizeBytes = 64,
+                    LastWrittenAt = StrayFileStamp.Truncated(bench.Clock.GetUtcNow().UtcDateTime),
+                },
+                DriverJson.Context.StrayFileErasureRequest
+            ),
+            Soon()
+        );
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            SessionRefusalTitles.OutputUnavailable,
+            (await DriverUnderTest.Read(refused, DriverJson.Context.DriverProblem))?.Title
+        );
+    }
+
+    [Fact]
     public void AnEraserWhoseDisksHaveLookedAtNothingStillKnowsTheDeclaredRoots()
     {
         using var bench = new DiskBench();
