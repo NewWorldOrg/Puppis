@@ -183,6 +183,32 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
+    public async Task ADiskThatWasTakenOutWhileItWasLookedAtIsNotMarkedOnWhatItsFolderIsLeftOn()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        RecordingDisks disks = bench.Disks();
+
+        bench.Room.Hold(disk);
+
+        Task<DiskPreparation> asked = disks.PrepareAsync("alpha");
+
+        Assert.True(
+            SpinWait.SpinUntil(() => bench.Room.AskedAbout(disk) > 0, Patience),
+            "The disk was never looked at."
+        );
+        bench.Unplug("alpha");
+        bench.Room.Release(disk);
+
+        DiskPreparation refused = await asked.WaitAsync(Patience);
+
+        Assert.Equal(DiskPreparationRefusal.NotWritable, refused.Refusal);
+        Assert.Null(refused.Name);
+        Assert.Empty(Directory.GetFileSystemEntries(disk));
+        Assert.Equal(["primary"], disks.Names);
+    }
+
+    [Fact]
     public async Task APreparedDiskIsAPlaceItsNameLeadsTo()
     {
         using var bench = new DiskBench();

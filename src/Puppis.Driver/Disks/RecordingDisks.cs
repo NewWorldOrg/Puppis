@@ -341,6 +341,16 @@ public sealed class RecordingDisks(
                 return already;
             }
 
+            if (!Found().Contains(disk))
+            {
+                log.LogWarning(
+                    "The disk in folder {Folder} is no longer mounted as it was when it was looked at, so no mark is written where it was.",
+                    disk.Folder
+                );
+
+                return null;
+            }
+
             rooms.WriteMark(disk.MountPoint, fresh);
             Remember(disk, DiskMark.Named(fresh));
             log.LogInformation("The disk in folder {Folder} was marked as {Name}.", disk.Folder, fresh);
