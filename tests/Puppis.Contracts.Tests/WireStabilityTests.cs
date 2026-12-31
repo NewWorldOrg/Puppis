@@ -636,8 +636,14 @@ public sealed class WireStabilityTests
     [Fact]
     public void AskingAboutTheDisksTakesItsPlaceAfterAskingForTheDriversLines()
     {
-        Assert.Equal("/disks", DriverEndpoints.All[^1]);
-        Assert.Equal(EndpointsTheFrontendReaches.Length + 10, DriverEndpoints.All.Count);
+        Assert.Equal("/disks", DriverEndpoints.All[EndpointsTheFrontendReaches.Length + 9]);
+    }
+
+    [Fact]
+    public void AskingForARecordingToMoveTakesItsPlaceAfterAskingAboutTheDisks()
+    {
+        Assert.Equal("/moves", DriverEndpoints.All[^1]);
+        Assert.Equal(EndpointsTheFrontendReaches.Length + 11, DriverEndpoints.All.Count);
     }
 
     [Fact]

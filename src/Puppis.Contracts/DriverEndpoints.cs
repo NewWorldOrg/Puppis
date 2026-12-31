@@ -28,6 +28,14 @@ public static class DriverEndpoints
 
     public const string Disks = "/disks";
 
+    public const string Moves = "/moves";
+
+    public const string MoveSourceSegment = "source";
+
+    public const string FromQuery = "from";
+
+    public const string ToQuery = "to";
+
     public const string Recordings = "/recordings";
 
     public const string StrayFiles = "/stray-files";
@@ -75,6 +83,21 @@ public static class DriverEndpoints
                 $"A recording id is {WireName.Description}; there is no path for '{recordingId}'.",
                 nameof(recordingId)
             );
+
+    public static string MoveSource(string recordingId, string from, string to)
+    {
+        foreach (string name in (string[])[recordingId, from, to])
+        {
+            if (!WireName.IsUsable(name))
+            {
+                throw new ArgumentException(
+                    $"A recording id and the name of an output root are each {WireName.Description}; there is no path for '{name}'."
+                );
+            }
+        }
+
+        return $"{Moves}/{recordingId}/{MoveSourceSegment}?{FromQuery}={from}&{ToQuery}={to}";
+    }
 
     public static string LogsAfter(long after, int limit)
     {
@@ -130,5 +153,6 @@ public static class DriverEndpoints
         CardReader,
         Logs,
         Disks,
+        Moves,
     ];
 }

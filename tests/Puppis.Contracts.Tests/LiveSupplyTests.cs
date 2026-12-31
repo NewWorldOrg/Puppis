@@ -26,6 +26,7 @@ public sealed class LiveSupplyTests
                 "/card-reader",
                 "/logs",
                 "/disks",
+                "/moves",
             ],
             DriverEndpoints.All);
     }
