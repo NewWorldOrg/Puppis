@@ -34,7 +34,7 @@ docker run -d --privileged \
 | `tuner.backend` | `dvb`、`usb`(CECH-ZD1 と PIX-DT295)、`fake`(擬似チューナー)のどれか。必須 |
 | `devices` | チューナーの一覧。`id`・`kind`(`terrestrial` か `satellite`)・`devicePath`・`enabled` |
 | `outputRoots` | 録画の保存先。`name` と `path` の組を 1 つ以上 |
-| `disksFolder` | 録画に使うディスクを探すフォルダ。このすぐ下にマウントしたディスクを見つける。`outputRoots` の `path` と同じ場所・その中・その外側にはできない。既定は `/srv/disks` |
+| `disksFolder` | 録画に使うディスクを探すフォルダ。このすぐ下にマウントしたディスクを見つける。ネットワーク越しのディスクと FUSE でマウントしたものには対応していない。`outputRoots` の `path` と同じ場所・その中・その外側にはできない。既定は `/srv/disks` |
 | `socketPath` | ソケットのパス。既定は `/run/carina/driver.sock` |
 | `socketGroupId` | ソケットの所有グループ。既定は 10001 |
 | `shutdownGraceHours` | 止めるときに録画の終わりを待つ上限。既定は 6 時間 |
