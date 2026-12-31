@@ -642,21 +642,66 @@ public sealed class RecordingMoverTests
         Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
     }
 
-    [Fact]
-    public async Task ADiskThatStopsTakingWritesDuringTheCopyFailsTheMoveAsOutOfReach()
+    [Theory]
+    [InlineData(28)]
+    [InlineData(122)]
+    public async Task ADiskThatRefusesAWriteForWantOfRoomOrOfQuotaFailsTheMoveAsOutOfRoom(int error)
     {
-        var files = new WatchedMoveFiles { FailsOnWriting = new IOException("Input/output error") };
+        var files = new WatchedMoveFiles { FailsOnWriting = new IOException("No room is left for this write.", error) };
 
         await using MoveBench bench = await MoveBench.Start(files: files);
 
         bench.Holding("k-1");
         await bench.Begin("k-1");
 
+        Assert.Equal(MoveProblems.NoRoomLeft, bench.RunToTheEnd().Problem);
+        Assert.True(RecordingMover.IsOutOfRoom(new IOException("No room is left for this write.", error)));
+        Assert.False(RecordingMover.IsOutOfRoom(new IOException("Input/output error", 5)));
+    }
+
+    [Fact]
+    public async Task ACopyThatFailsWhileBothPlacesAreStillThereFailsForAReasonOfItsOwnAndNotAsADiskThatHasGone()
+    {
+        var files = new WatchedMoveFiles { FailsOnWriting = new IOException("Input/output error") };
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(MoveProblems.CopyFailed, failed.Problem);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACopyThatFailsBecauseOneOfItsTwoPlacesHasGoneFailsTheMoveAsOutOfReach(bool theSource)
+    {
+        var files = new WatchedMoveFiles { FailsOnWriting = new IOException("Input/output error") };
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        bench.Holding("k-1");
+        files.JustBeforeWritingFails = theSource
+            ? () => File.Delete(Kept(bench.From, "k-1"))
+            : () => Directory.Delete(bench.To, recursive: true);
+
+        await bench.Begin("k-1");
+
         RecordingMoveDto failed = bench.RunToTheEnd();
 
         Assert.Equal(MoveStates.Failed, failed.State);
         Assert.Equal(SessionRefusalTitles.OutputUnavailable, failed.Problem);
-        Assert.False(File.Exists(Moving(bench.To, "k-1")));
 
         using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
 

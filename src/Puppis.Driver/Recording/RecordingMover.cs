@@ -88,6 +88,7 @@ public sealed class RecordingMover(
 ) : IHostedService
 {
     private const int NoSpaceLeftOnDevice = 28;
+    private const int QuotaExceeded = 122;
 
     private static readonly int[] FoldersAreNotSyncedHere = [22, 38, 95];
 
@@ -110,7 +111,7 @@ public sealed class RecordingMover(
     {
         ArgumentNullException.ThrowIfNull(failure);
 
-        return failure.HResult is NoSpaceLeftOnDevice;
+        return failure.HResult is NoSpaceLeftOnDevice or QuotaExceeded;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -538,7 +539,7 @@ public sealed class RecordingMover(
         catch (Exception failure)
         {
             Discard(temporary);
-            Fail(move, failure);
+            Fail(move, failure, source, to);
         }
     }
 
@@ -564,7 +565,7 @@ public sealed class RecordingMover(
         }
         catch (Exception failure)
         {
-            Fail(move, failure);
+            Fail(move, failure, source, to);
         }
     }
 
@@ -661,7 +662,7 @@ public sealed class RecordingMover(
         );
     }
 
-    private void Fail(Move move, Exception failure)
+    private void Fail(Move move, Exception failure, string source, string to)
     {
         logger.LogWarning(
             failure,
@@ -670,12 +671,19 @@ public sealed class RecordingMover(
             move.Request.From,
             move.Request.To
         );
-        move.End(
-            MoveStates.Failed,
-            failure is IOException full && IsOutOfRoom(full)
-                ? MoveProblems.NoRoomLeft
-                : SessionRefusalTitles.OutputUnavailable
-        );
+        move.End(MoveStates.Failed, WhyItFailed(failure, source, to));
+    }
+
+    private static string WhyItFailed(Exception failure, string source, string to)
+    {
+        if (failure is IOException full && IsOutOfRoom(full))
+        {
+            return MoveProblems.NoRoomLeft;
+        }
+
+        return File.Exists(source) && Directory.Exists(to)
+            ? MoveProblems.CopyFailed
+            : SessionRefusalTitles.OutputUnavailable;
     }
 
     private void Discard(string temporary)

@@ -15,6 +15,8 @@ public sealed class WatchedMoveFiles : IMoveFiles
 
     public Exception? FailsOnRemoving { get; set; }
 
+    public Action? JustBeforeWritingFails { get; set; }
+
     public int FlushedToDisk => Volatile.Read(ref flushedToDisk);
 
     public FileStream OpenToRead(string path) => new MoveFiles().OpenToRead(path);
@@ -36,22 +38,24 @@ public sealed class WatchedMoveFiles : IMoveFiles
     {
         public override void Write(ReadOnlySpan<byte> buffer)
         {
-            if (owner.FailsOnWriting is { } failure)
-            {
-                throw failure;
-            }
-
+            Fail();
             base.Write(buffer);
         }
 
         public override void Write(byte[] buffer, int offset, int count)
         {
+            Fail();
+            base.Write(buffer, offset, count);
+        }
+
+        private void Fail()
+        {
             if (owner.FailsOnWriting is { } failure)
             {
+                owner.JustBeforeWritingFails?.Invoke();
+
                 throw failure;
             }
-
-            base.Write(buffer, offset, count);
         }
 
         public override void Flush(bool flushToDisk)

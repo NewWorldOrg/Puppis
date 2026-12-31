@@ -53,6 +53,7 @@ public sealed class RecordingMovesTests
         Assert.Equal("targetHoldsAnotherFile", MoveProblems.TargetHoldsAnotherFile);
         Assert.Equal("targetNotInPlace", MoveProblems.TargetNotInPlace);
         Assert.Equal("mismatch", MoveProblems.Mismatch);
+        Assert.Equal("copyFailed", MoveProblems.CopyFailed);
         Assert.Equal(DiskProblems.NoRoomLeft, MoveProblems.NoRoomLeft);
     }
 

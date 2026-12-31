@@ -58,4 +58,6 @@ public static class MoveProblems
     public const string TargetNotInPlace = "targetNotInPlace";
 
     public const string Mismatch = "mismatch";
+
+    public const string CopyFailed = "copyFailed";
 }
