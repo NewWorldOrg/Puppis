@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using Microsoft.Win32.SafeHandles;
+
 namespace Puppis.Driver.Ipc;
 
 public enum UnixPathKind
@@ -37,6 +39,10 @@ public static partial class UnixFile
 
     private const int NoSuchEntry = 2;
     private const int NotADirectory = 20;
+
+    private const int ReadOnly = 0;
+    private const int CloseOnExec = 0x80000;
+    private const int AdviseNotNeeded = 4;
 
     public static uint CurrentUserId() => GetUserId();
 
@@ -86,6 +92,27 @@ public static partial class UnixFile
         problem = Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError());
 
         return false;
+    }
+
+    public static bool ForgetCached(SafeFileHandle file) => Advise(file, 0, 0, AdviseNotNeeded) is 0;
+
+    public static int SyncDirectory(string path)
+    {
+        int descriptor = Open(path, ReadOnly | CloseOnExec);
+
+        if (descriptor < 0)
+        {
+            return Marshal.GetLastPInvokeError();
+        }
+
+        try
+        {
+            return Sync(descriptor) is 0 ? 0 : Marshal.GetLastPInvokeError();
+        }
+        finally
+        {
+            _ = Close(descriptor);
+        }
     }
 
     public static string Octal(UnixFileMode permissions) =>
@@ -146,4 +173,21 @@ public static partial class UnixFile
 
     [LibraryImport("libc", EntryPoint = "getgid")]
     private static partial uint GetGroupId();
+
+    [LibraryImport("libc", EntryPoint = "posix_fadvise")]
+    private static partial int Advise(SafeFileHandle file, long offset, long length, int advice);
+
+    [LibraryImport(
+        "libc",
+        EntryPoint = "open",
+        StringMarshalling = StringMarshalling.Utf8,
+        SetLastError = true
+    )]
+    private static partial int Open(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int Sync(int descriptor);
+
+    [LibraryImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static partial int Close(int descriptor);
 }

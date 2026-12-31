@@ -77,6 +77,7 @@ public sealed class TunerSessionManager(
     private readonly ConcurrentQueue<TunerSession> ended = new();
     private readonly ConcurrentDictionary<SessionId, TuningKey> tunings = [];
     private readonly ConcurrentDictionary<string, SessionId> writing = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> aboutToWrite = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TuningKey>> tuneFailures = new(StringComparer.Ordinal);
     private readonly Lock streakGate = new();
     private readonly TimeSpan drainCap = TimeSpan.FromHours(
@@ -106,6 +107,16 @@ public sealed class TunerSessionManager(
     private RecordingProgressNotifier? progress;
 
     public IReadOnlyCollection<TunerSession> Sessions => [.. sessions.Values];
+
+    public event Action<string>? RecordingAsked;
+
+    public bool IsRecordingOn(string outputRoot) =>
+        aboutToWrite.GetValueOrDefault(outputRoot) > 0
+        || sessions.Values.Any(session =>
+            session.Purpose is SessionPurpose.Recording
+            && session.State is not (SessionState.Stopped or SessionState.Failed)
+            && string.Equals(session.OutputRoot, outputRoot, StringComparison.Ordinal)
+        );
 
     public IReadOnlyCollection<TunerSession> Recent => [.. ended];
 
@@ -401,6 +412,8 @@ public sealed class TunerSessionManager(
             return outputRefusal;
         }
 
+        using IDisposable? writingSoon = directory is null ? null : AboutToWriteOn(request.OutputRoot!);
+
         if (!TryDeclaredDevices(request, out PoolRequest? asking, out SessionStart? deviceRefusal))
         {
             return deviceRefusal;
@@ -678,6 +691,27 @@ public sealed class TunerSessionManager(
         }
 
         return latest;
+    }
+
+    private WritingSoon AboutToWriteOn(string outputRoot)
+    {
+        aboutToWrite.AddOrUpdate(outputRoot, 1, (_, asked) => asked + 1);
+        RecordingAsked?.Invoke(outputRoot);
+
+        return new WritingSoon(this, outputRoot);
+    }
+
+    private sealed class WritingSoon(TunerSessionManager manager, string outputRoot) : IDisposable
+    {
+        private int let;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref let, 1) is 0)
+            {
+                manager.aboutToWrite.AddOrUpdate(outputRoot, 0, (_, asked) => asked - 1);
+            }
+        }
     }
 
     private bool TryResolveOutput(
@@ -1680,7 +1714,7 @@ public sealed class TunerSessionManager(
         SessionId holder = HolderOf(recordingId);
 
         return holder.IsUnset
-            ? $"The recording '{recordingId}' is being thrown away, so nothing may start writing to it."
+            ? $"The recording '{recordingId}' is being thrown away or moved to another disk, so nothing may start writing to it."
             : $"The session '{holder}' is already writing the recording '{recordingId}'; a second one would split it across two files and leave one of them an orphan.";
     }
 

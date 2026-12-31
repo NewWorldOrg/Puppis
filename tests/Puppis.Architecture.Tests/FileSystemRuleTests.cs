@@ -32,6 +32,10 @@ public sealed class FileSystemRuleTests
         "/Puppis.Driver/Logs/DriverLogFile.cs newFileStream",
         "/Puppis.Driver/Reception/ReceptionStore.cs .Replace(",
         "/Puppis.Driver/Recording/RecordingEraser.cs File.Delete",
+        "/Puppis.Driver/Recording/RecordingMover.cs File.Delete",
+        "/Puppis.Driver/Recording/RecordingMover.cs File.Move",
+        "/Puppis.Driver/Recording/RecordingMover.cs FileMode.",
+        "/Puppis.Driver/Recording/RecordingMover.cs newFileStream",
         "/Puppis.Driver/Recording/RecordingWriter.cs .Replace(",
         "/Puppis.Driver/Recording/RecordingWriter.cs FileMode.",
         "/Puppis.Driver/Recording/RecordingWriter.cs newFileStream",
@@ -59,23 +63,25 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
-    public void TheOnlyFilesOpenedForWritingAreTheRecordingTheLedgerBesideTheConfigurationAndTheLinesNobodyHasRead()
+    public void TheOnlyFilesOpenedForWritingAreTheRecordingTheCopyOfOneBeingMovedTheLedgerBesideTheConfigurationAndTheLinesNobodyHasRead()
     {
         Assert.Equal(
             [
                 "/Puppis.Driver/Configuration/AtomicFile.cs newFileStream",
                 "/Puppis.Driver/Logs/DriverLogFile.cs newFileStream",
+                "/Puppis.Driver/Recording/RecordingMover.cs newFileStream",
                 "/Puppis.Driver/Recording/RecordingWriter.cs newFileStream",
             ],
             Inventory.Where(entry => entry.EndsWith("newFileStream", StringComparison.Ordinal)).ToArray());
     }
 
     [Fact]
-    public void TheOnlyFilesRemovedUnderAnOutputRootAreARecordingOfItsOwnAndAFileNobodyOwns()
+    public void TheOnlyFilesRemovedUnderAnOutputRootAreARecordingOfItsOwnAFileNobodyOwnsAndTheTwoEndsOfAMove()
     {
         Assert.Equal(
             [
                 "/Puppis.Driver/Recording/RecordingEraser.cs File.Delete",
+                "/Puppis.Driver/Recording/RecordingMover.cs File.Delete",
                 "/Puppis.Driver/Recording/StrayFileEraser.cs File.Delete",
             ],
             Inventory
@@ -85,7 +91,7 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
-    public void TheDriverReachesNativeCodeForTheCardReaderTheTunerTheUsbHostAndTheSocketFileOnly()
+    public void TheDriverReachesNativeCodeForTheCardReaderTheTunerTheUsbHostTheSocketFileAndTheCopyOfAMovedRecordingOnly()
     {
         Assert.Equal(
             [
@@ -122,6 +128,36 @@ public sealed class FileSystemRuleTests
         Assert.Equal(
             source.Split("AtomicFile.Replace(").Length,
             source.Split(".Replace(").Length);
+    }
+
+    [Fact]
+    public void AMoveWritesOnlyItsCopyUnderAnotherNameAndRemovesOnlyThatCopyOrTheSourceItWasAskedToRemove()
+    {
+        string source = File.ReadAllText(Path.Combine(
+            RepositoryLayout.SourceDirectory,
+            "Puppis.Driver",
+            "Recording",
+            "RecordingMover.cs"));
+
+        Assert.Equal(
+            ["File.Delete", "File.Move", "FileMode.", "newFileStream"],
+            FileSystemRules.WhatCouldChangeWhatIsOnDiskIn(source));
+        Assert.Equal(2, source.Split("File.Delete(").Length);
+        Assert.Contains("public void Remove(string path) => File.Delete(path);", source, StringComparison.Ordinal);
+        Assert.Equal(
+            ["opener.Remove(kept.FullName);", "opener.Remove(temporary);", "opener.Remove(temporary);"],
+            source
+                .Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("opener.Remove(", StringComparison.Ordinal))
+                .ToArray());
+        Assert.Equal(2, source.Split("File.Move(").Length);
+        Assert.Contains("File.Move(temporary, target);", source, StringComparison.Ordinal);
+        Assert.Equal(2, source.Split("FileMode.Create").Length);
+        Assert.Contains("opener.OpenToWrite(temporary)", source, StringComparison.Ordinal);
+        Assert.Equal(2, source.Split("opener.OpenToWrite(").Length);
+        Assert.Contains("Path.Combine(to, MovingFile.Of(request.RecordingId))", source, StringComparison.Ordinal);
+        Assert.Contains("Directory.EnumerateFiles(directory, MovingFile.Prefix + \"*\")", source, StringComparison.Ordinal);
     }
 
     [Fact]

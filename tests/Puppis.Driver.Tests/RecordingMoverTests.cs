@@ -1,0 +1,799 @@
+using System.Security.Cryptography;
+
+using Puppis.Contracts;
+using Puppis.Driver.Disks;
+using Puppis.Driver.Recording;
+using Puppis.Driver.Sessions;
+
+namespace Puppis.Driver.Tests;
+
+public sealed class RecordingMoverTests
+{
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+
+    private static void Eventually(Func<bool> holds, string what) =>
+        Assert.True(SpinWait.SpinUntil(holds, Patience), what);
+
+    private static string Moving(string room, string recordingId) =>
+        Path.Combine(room, ".carina-moving." + recordingId + ".ts");
+
+    private static string Kept(string room, string recordingId) =>
+        Path.Combine(room, RecordingFile.Of(recordingId));
+
+    [Fact]
+    public void TheCopyGoesEightMebibytesAtATimeIsFlushedAsOftenAsARecordingAndIsHeldToSixtyFourMebibytesASecond()
+    {
+        Assert.Equal(8 * 1024 * 1024, MovePace.Default.ChunkBytes);
+        Assert.Equal(RecordingWriter.FlushInterval, MovePace.Default.FlushBytes);
+        Assert.Equal(64L * 1024 * 1024, MovePace.Default.BytesPerSecond);
+        Assert.Equal(".carina-moving.", MovingFile.Prefix);
+        Assert.Equal(".carina-moving.k-1.ts", MovingFile.Of("k-1"));
+    }
+
+    [Fact]
+    public async Task ARecordingIsCopiedCheckedAndPutInPlaceUnderItsOwnName()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        MoveAnswer started = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.None, started.Refusal);
+        Assert.Equal(MoveStates.Copying, started.Move?.State);
+        Assert.Equal(20, started.Move?.BytesTotal);
+        Assert.Equal("k-1", started.Move?.RecordingId);
+        Assert.Equal("primary", started.Move?.From);
+        Assert.Equal(MoveBench.Shelf, started.Move?.To);
+        Assert.Null(started.Move?.Sha256);
+
+        RecordingMoveDto placed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Placed, placed.State);
+        Assert.Null(placed.Problem);
+        Assert.Equal(20, placed.BytesCopied);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(written)), placed.Sha256);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhileItIsCopiedTheRecordingGoesByAnotherNameThatIsNotARecordings()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+
+        Assert.True(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.False(RecordingEraser.NamesARecordingFile(".carina-moving.k-1"));
+        Assert.Null(StrayFileEraser.RecordingNamedBy(".carina-moving.k-1.ts"));
+    }
+
+    [Fact]
+    public async Task TheCopyAdvancesNoFasterThanItsPaceAllows()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+
+        foreach (int copied in (int[])[4, 8, 12])
+        {
+            Eventually(() => bench.Now.BytesCopied == copied, $"The copy never reached {copied} bytes.");
+            bench.AwaitHeld();
+
+            Assert.Equal(copied, bench.Now.BytesCopied);
+            Assert.Equal(MoveStates.Copying, bench.Now.State);
+
+            bench.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Fact]
+    public async Task TheCopyIsFlushedToDiskEveryFewChunksAndOnceMoreAtTheEnd()
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        bench.Holding("k-1", bytes: 20);
+        await bench.Begin("k-1");
+
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal(3, files.FlushedToDisk);
+    }
+
+    [Fact]
+    public async Task TheSameRequestAgainIsAnsweredWithHowFarTheCopyHasComeAndStartsNothing()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+        bench.Clock.Advance(TimeSpan.FromSeconds(1));
+        Eventually(() => bench.Now.BytesCopied is 8, "The copy never went on.");
+        bench.AwaitHeld();
+
+        MoveAnswer again = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.None, again.Refusal);
+        Assert.Equal(MoveStates.Copying, again.Move?.State);
+        Assert.Equal(8, again.Move?.BytesCopied);
+        Assert.Equal(8, new FileInfo(Moving(bench.To, "k-1")).Length);
+    }
+
+    [Fact]
+    public async Task OnlyOneRecordingIsCopiedAtATime()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Holding("k-2");
+        await bench.Begin("k-1");
+
+        MoveAnswer second = await bench.Begin("k-2");
+        MoveAnswer elsewhere = await bench.Begin("k-1", to: MoveBench.Spare);
+
+        Assert.Equal(MoveRefusal.MoveUnderWay, second.Refusal);
+        Assert.Equal(MoveRefusal.MoveUnderWay, elsewhere.Refusal);
+        Assert.Equal("k-1", bench.Now.RecordingId);
+        Assert.False(File.Exists(Moving(bench.To, "k-2")));
+        Assert.False(File.Exists(Moving(bench.Third, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhileARecordingIsCopiedNothingElseMayWriteItOrThrowItAway()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+
+        Assert.Null(bench.Sessions.ClaimForErasure("k-1"));
+
+        SessionStart reopened = await bench.Sessions
+            .BeginAsync(DriverUnderTest.Recording("again", bench.Clock.GetUtcNow().AddHours(1), MoveBench.Spare, "k-1"))
+            .WaitAsync(Patience);
+
+        Assert.Equal(SessionRefusal.RecordingAlreadyExists, reopened.Refusal);
+        Assert.Equal(MoveRefusal.BeingWritten, bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf).Refusal);
+
+        bench.RunToTheEnd();
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task StoppingACopyRemovesWhatWasCopiedAndLeavesTheRecordingWhereItWas()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+
+        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+
+        Assert.Equal(MoveStates.Stopped, Assert.Single(stopped).State);
+        Assert.Null(stopped[0].Problem);
+        Assert.Equal(MoveStates.Stopped, bench.Now.State);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task ACopyStoppedWhileItIsBeingCheckedIsRemovedTheSameWay()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.RunUntil(move => move.State is MoveStates.Verifying);
+        bench.AwaitHeld();
+
+        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+
+        Assert.Equal(MoveStates.Stopped, Assert.Single(stopped).State);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task StoppingAfterTheRecordingIsInPlaceRemovesNothingAndSaysItIsInPlace()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+        bench.RunToTheEnd();
+
+        IReadOnlyList<RecordingMoveDto> stopped = await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+
+        Assert.Equal(MoveStates.Placed, Assert.Single(stopped).State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task WithNothingEverMovedThereIsNothingToListOrToStop()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        Assert.Empty(bench.Mover.Moves);
+        Assert.Empty(await bench.Mover.StopTheCopyAsync().WaitAsync(Patience));
+    }
+
+    [Fact]
+    public async Task TheLastMoveStaysListedUntilTheNextOneStarts()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Holding("k-2");
+        await bench.Begin("k-1");
+        bench.RunToTheEnd();
+
+        Assert.Equal("k-1", bench.Now.RecordingId);
+
+        await bench.Begin("k-2");
+
+        Assert.Equal("k-2", bench.Now.RecordingId);
+        Assert.Equal(MoveStates.Copying, bench.Now.State);
+    }
+
+    [Fact]
+    public async Task AskedAgainAfterItWasStoppedTheCopyStartsFromTheBeginning()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+        bench.RunUntil(move => move.BytesCopied >= 8);
+        await bench.Mover.StopTheCopyAsync().WaitAsync(Patience);
+
+        MoveAnswer again = await bench.Begin("k-1");
+
+        Assert.Equal(MoveStates.Copying, again.Move?.State);
+        Assert.Equal(0, again.Move?.BytesCopied);
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task WhatAnEarlierCopyLeftBehindIsThrownAwayAndNotCarriedOnFrom()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        File.WriteAllBytes(Moving(bench.To, "k-1"), MoveBench.Bytes(20, seed: 99));
+
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+
+        Assert.Equal(4, new FileInfo(Moving(bench.To, "k-1")).Length);
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task ARecordingAlreadyInPlaceWithTheSameContentIsCheckedAndNotCopiedAgain()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        bench.Holding("k-1", under: bench.To);
+
+        MoveAnswer started = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.None, started.Refusal);
+        Assert.Equal(MoveStates.Verifying, started.Move?.State);
+
+        RecordingMoveDto placed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Placed, placed.State);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(written)), placed.Sha256);
+        Assert.Equal(20, placed.BytesCopied);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task AFileOfTheSameSizeButOtherContentInThePlaceIsLeftAloneAndTheMoveFails()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+        byte[] other = MoveBench.Bytes(20, seed: 99);
+
+        File.WriteAllBytes(Kept(bench.To, "k-1"), other);
+        await bench.Begin("k-1");
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(MoveProblems.TargetHoldsAnotherFile, failed.Problem);
+        Assert.Null(failed.Sha256);
+        Assert.Equal(other, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task AFileOfAnotherSizeInThePlaceIsRefusedAtOnceAndNothingIsTouched()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        File.WriteAllBytes(Kept(bench.To, "k-1"), MoveBench.Bytes(19));
+
+        MoveAnswer refused = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.TargetHoldsAnotherFile, refused.Refusal);
+        Assert.Null(refused.Move);
+        Assert.Empty(bench.Mover.Moves);
+        Assert.Equal(19, new FileInfo(Kept(bench.To, "k-1")).Length);
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task ARecordingWithNoFileWhereItIsSaidToBeIsMissing()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        Assert.Equal(MoveRefusal.SourceMissing, (await bench.Begin("k-1")).Refusal);
+    }
+
+    [Theory]
+    [InlineData("k-1", "nowhere", MoveBench.Shelf, MoveRefusal.UnknownOutputRoot)]
+    [InlineData("k-1", "primary", "nowhere", MoveRefusal.UnknownOutputRoot)]
+    [InlineData("k-1", "primary", "shelf", MoveRefusal.UnknownOutputRoot)]
+    [InlineData("k-1", "primary", "primary", MoveRefusal.Rejected)]
+    [InlineData("", "primary", MoveBench.Shelf, MoveRefusal.Rejected)]
+    [InlineData("../k-1", "primary", MoveBench.Shelf, MoveRefusal.Rejected)]
+    [InlineData(".carina-moving.k-1", "primary", MoveBench.Shelf, MoveRefusal.Rejected)]
+    public async Task ARequestThatNamesNoRecordingOrNoPlaceIsRefused(
+        string recordingId,
+        string from,
+        string to,
+        MoveRefusal refusal
+    )
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+
+        MoveAnswer refused = await bench.Begin(recordingId, from, to);
+
+        Assert.Equal(refusal, refused.Refusal);
+        Assert.NotEmpty(refused.Detail);
+        Assert.Empty(bench.Mover.Moves);
+    }
+
+    [Fact]
+    public async Task ARequestWithNothingInItIsRefused()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        Assert.Equal(MoveRefusal.Rejected, (await bench.Mover.BeginAsync(null).WaitAsync(Patience)).Refusal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlaceWhoseFolderHasGoneIsOutOfReach(bool theSource)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1", under: bench.Third);
+        Directory.Delete(theSource ? bench.Third : bench.To, recursive: true);
+
+        MoveAnswer refused = await bench.Begin("k-1", from: MoveBench.Spare, to: MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, refused.Refusal);
+    }
+
+    [Fact]
+    public async Task ARecordingThatIsBeingWrittenOrThrownAwayIsNotMoved()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+
+        using (bench.Sessions.ClaimForErasure("k-1"))
+        {
+            Assert.Equal(MoveRefusal.BeingWritten, (await bench.Begin("k-1")).Refusal);
+        }
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1")).Refusal);
+    }
+
+    [Theory]
+    [InlineData("primary")]
+    [InlineData(MoveBench.Shelf)]
+    public async Task NothingIsCopiedFromOrToADiskAProgrammeIsBeingRecordedOn(string recordingOn)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+
+        TunerSession recording = await bench.Recording("on-air", recordingOn, "other-1");
+
+        MoveAnswer refused = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.DiskIsRecording, refused.Refusal);
+        Assert.Empty(bench.Mover.Moves);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+
+        MoveBench.End(recording);
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1")).Refusal);
+    }
+
+    [Fact]
+    public async Task ARecordingOnAThirdDiskHoldsUpNoCopy()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+
+        TunerSession recording = await bench.Recording("on-air", MoveBench.Spare, "other-1");
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1")).Refusal);
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+
+        MoveBench.End(recording);
+    }
+
+    [Theory]
+    [InlineData("primary")]
+    [InlineData(MoveBench.Shelf)]
+    public async Task ACopyStopsByItselfWhenARecordingIsAskedForOnOneOfItsTwoDisks(string recordingOn)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+
+        TunerSession recording = await bench.Recording("on-air", recordingOn, "other-1");
+
+        Eventually(() => bench.Now.State is MoveStates.Stopped, "The copy went on beside the recording.");
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+
+        MoveBench.End(recording);
+    }
+
+    [Fact]
+    public async Task ACopyGoesOnWhenARecordingIsAskedForOnAThirdDisk()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.AwaitHeld();
+
+        TunerSession recording = await bench.Recording("on-air", MoveBench.Spare, "other-1");
+
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+
+        MoveBench.End(recording);
+    }
+
+    [Fact]
+    public async Task ARecordingThatWouldNotFitIsNotStarted()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Disks.Room.Answer(bench.To, new RoomReading(19, 4096, false));
+
+        MoveAnswer refused = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.NoRoomLeft, refused.Refusal);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+
+        bench.Disks.Room.Answer(bench.To, new RoomReading(20, 4096, false));
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1")).Refusal);
+    }
+
+    [Fact]
+    public async Task ADiskThatRunsOutOfRoomDuringTheCopyFailsTheMoveForThatReason()
+    {
+        using FileStream full = new("/dev/full", FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 0);
+        IOException outOfRoom = Assert.Throws<IOException>(() => full.Write([1]));
+        var files = new WatchedMoveFiles { FailsOnWriting = outOfRoom };
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(MoveProblems.NoRoomLeft, failed.Problem);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task ADiskThatStopsTakingWritesDuringTheCopyFailsTheMoveAsOutOfReach()
+    {
+        var files = new WatchedMoveFiles { FailsOnWriting = new IOException("Input/output error") };
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(SessionRefusalTitles.OutputUnavailable, failed.Problem);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+
+        using IDisposable? free = bench.Sessions.ClaimForErasure("k-1");
+
+        Assert.NotNull(free);
+    }
+
+    [Fact]
+    public async Task ACopyThatDoesNotReadBackAsItWasWrittenIsThrownAway()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        await bench.Begin("k-1");
+        bench.RunUntil(move => move.State is MoveStates.Verifying);
+        bench.AwaitHeld();
+
+        using (FileStream spoiling = new(Moving(bench.To, "k-1"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+        {
+            spoiling.Seek(-1, SeekOrigin.End);
+            spoiling.WriteByte((byte)(written[^1] ^ 0xFF));
+        }
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(MoveProblems.Mismatch, failed.Problem);
+        Assert.Null(failed.Sha256);
+        Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task AskedAgainForARecordingAlreadyPutInPlaceTheAnswerIsTheSameAndNothingIsRead()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+
+        RecordingMoveDto placed = bench.RunToTheEnd();
+        MoveAnswer again = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.None, again.Refusal);
+        Assert.Equal(placed, again.Move);
+    }
+
+    [Fact]
+    public async Task WhatACopyLeftBehindBeforeTheDriverStartedIsRemovedFromEveryPlaceWhenItStarts()
+    {
+        using var disks = new DiskBench();
+        string shelf = disks.Marked("shelf", MoveBench.Shelf);
+        string unmarked = disks.Disk("unused");
+
+        File.WriteAllBytes(Moving(disks.Recordings, "k-1"), [1]);
+        File.WriteAllBytes(Moving(shelf, "k-2"), [1]);
+        File.WriteAllBytes(Kept(shelf, "k-3"), [1]);
+        File.WriteAllBytes(Moving(unmarked, "k-4"), [1]);
+
+        await using (DriverUnderTest driver = await disks.Driver())
+        {
+            await driver.Service<RecordingMover>().Swept.WaitAsync(Patience);
+        }
+
+        Assert.False(File.Exists(Moving(disks.Recordings, "k-1")));
+        Assert.False(File.Exists(Moving(shelf, "k-2")));
+        Assert.True(File.Exists(Kept(shelf, "k-3")));
+        Assert.True(File.Exists(Path.Combine(shelf, ".carina-disk")));
+        Assert.True(File.Exists(Moving(unmarked, "k-4")));
+    }
+
+    [Fact]
+    public async Task WhenTheDriverStopsACopyUnderWayIsStoppedAndRemoved()
+    {
+        MoveBench bench = await MoveBench.Start();
+
+        try
+        {
+            bench.Holding("k-1");
+            await bench.Begin("k-1");
+            bench.AwaitHeld();
+
+            await bench.Mover.StopAsync(CancellationToken.None).WaitAsync(Patience);
+
+            Assert.Equal(MoveStates.Stopped, bench.Now.State);
+            Assert.False(File.Exists(Moving(bench.To, "k-1")));
+        }
+        finally
+        {
+            await bench.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task TheSourceIsRemovedOnceTheSameSizedFileIsInPlace()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+        byte[] written = bench.Holding("k-1");
+
+        bench.Holding("k-1", under: bench.To);
+
+        SourceErasure erased = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.None, erased.Refusal);
+        Assert.True(erased.FileRemoved);
+        Assert.False(File.Exists(Kept(bench.From, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+    }
+
+    [Fact]
+    public async Task ASourceThatIsAlreadyGoneIsAnsweredAsNotRemovedEvenWhenItsPlaceIsNowEmpty()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1", under: bench.To);
+
+        Assert.Empty(Directory.GetFileSystemEntries(bench.From));
+
+        SourceErasure erased = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.None, erased.Refusal);
+        Assert.False(erased.FileRemoved);
+    }
+
+    [Fact]
+    public async Task TheLastRecordingOfADeclaredRootCanBeMovedAwayAndItsSourceRemoved()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.RunToTheEnd();
+
+        Assert.True(bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf).FileRemoved);
+        Assert.Empty(Directory.GetFileSystemEntries(bench.From));
+        Assert.False(bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf).FileRemoved);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(19)]
+    [InlineData(21)]
+    public async Task TheSourceStaysWhenTheFileInPlaceIsMissingOrOfAnotherSize(int? inPlace)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+
+        if (inPlace is { } bytes)
+        {
+            bench.Holding("k-1", bytes, under: bench.To);
+        }
+
+        SourceErasure refused = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.TargetNotInPlace, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheSourceStaysWhileEitherPlaceIsOutOfReach(bool theSource)
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1", under: bench.Third);
+        bench.Holding("k-1", under: bench.To);
+        Directory.Move(theSource ? bench.Third : bench.To, Path.Combine(bench.Disks.Root, "unplugged"));
+
+        SourceErasure refused = bench.Mover.EraseSource("k-1", MoveBench.Spare, MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.RootOutOfReach, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+    }
+
+    [Theory]
+    [InlineData("k-1", "nowhere", MoveBench.Shelf, MoveRefusal.UnknownOutputRoot)]
+    [InlineData("k-1", "primary", "nowhere", MoveRefusal.UnknownOutputRoot)]
+    [InlineData("k-1", "primary", "primary", MoveRefusal.Rejected)]
+    [InlineData("../k-1", "primary", MoveBench.Shelf, MoveRefusal.Rejected)]
+    [InlineData(null, "primary", MoveBench.Shelf, MoveRefusal.Rejected)]
+    [InlineData("k-1", null, MoveBench.Shelf, MoveRefusal.UnknownOutputRoot)]
+    public async Task ASourceThatNamesNoRecordingOrNoPlaceIsNotRemoved(
+        string? recordingId,
+        string? from,
+        string? to,
+        MoveRefusal refusal
+    )
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Holding("k-1", under: bench.To);
+
+        Assert.Equal(refusal, bench.Mover.EraseSource(recordingId, from, to).Refusal);
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task ASourceThatWillNotComeOffTheDiskIsReportedAndLeftWhereItIs()
+    {
+        var files = new WatchedMoveFiles();
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        bench.Holding("k-1");
+        bench.Holding("k-1", under: bench.To);
+        files.FailsOnRemoving = new IOException("Device or resource busy");
+
+        SourceErasure refused = bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf);
+
+        Assert.Equal(MoveRefusal.FileLeftBehind, refused.Refusal);
+        Assert.False(refused.FileRemoved);
+        Assert.DoesNotContain(bench.From, refused.Detail, StringComparison.Ordinal);
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+
+    [Fact]
+    public async Task AskedAgainAfterTheSourceChangedTheRecordingIsNotSaidToBeInPlace()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        await bench.Begin("k-1");
+        bench.RunToTheEnd();
+        bench.Holding("k-1", bytes: 24);
+
+        MoveAnswer again = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.TargetHoldsAnotherFile, again.Refusal);
+        Assert.Equal(20, new FileInfo(Kept(bench.To, "k-1")).Length);
+    }
+
+    [Fact]
+    public async Task TheSourceOfARecordingSomethingElseHoldsIsNotRemoved()
+    {
+        await using MoveBench bench = await MoveBench.Start();
+
+        bench.Holding("k-1");
+        bench.Holding("k-1", under: bench.To);
+
+        using (bench.Sessions.ClaimForErasure("k-1"))
+        {
+            Assert.Equal(MoveRefusal.BeingWritten, bench.Mover.EraseSource("k-1", "primary", MoveBench.Shelf).Refusal);
+        }
+
+        Assert.True(File.Exists(Kept(bench.From, "k-1")));
+    }
+}

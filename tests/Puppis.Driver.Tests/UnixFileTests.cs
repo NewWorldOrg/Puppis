@@ -124,6 +124,32 @@ public sealed class UnixFileTests : IDisposable
     }
 
     [Fact]
+    public void AFolderIsFlushedToDisk()
+    {
+        File.WriteAllText(At("file"), "x");
+
+        Assert.Equal(0, UnixFile.SyncDirectory(root));
+    }
+
+    [Fact]
+    public void FlushingAFolderThatIsNotThereAnswersWithTheErrorNumber()
+    {
+        Assert.Equal(2, UnixFile.SyncDirectory(At("absent")));
+    }
+
+    [Fact]
+    public void WhatWasWrittenToAFileIsLetGoFromTheCache()
+    {
+        using FileStream written = new(At("file"), FileMode.Create, FileAccess.Write);
+
+        written.Write([1, 2, 3]);
+        written.Flush(flushToDisk: true);
+
+        Assert.True(UnixFile.ForgetCached(written.SafeFileHandle));
+        Assert.Equal(3, new FileInfo(At("file")).Length);
+    }
+
+    [Fact]
     public void PermissionsAreSpelledInOctal()
     {
         Assert.Equal(

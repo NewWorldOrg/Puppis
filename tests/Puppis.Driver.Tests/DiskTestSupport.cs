@@ -212,13 +212,18 @@ public sealed class DiskBench : IDisposable
         Clock.Advance(TimeSpan.FromMilliseconds(1));
     }
 
-    public Task<DriverUnderTest> Driver() =>
+    public Task<DriverUnderTest> Driver(Action<IServiceCollection>? more = null) =>
         DriverUnderTest.Start(
-            reshape: given => given with { DisksFolder = Folder },
+            reshape: given => given with
+            {
+                DisksFolder = Folder,
+                OutputRoots = [new OutputRootSettings("primary", Recordings)],
+            },
             reshapeServices: services =>
             {
                 services.AddSingleton<IMountTable>(Table);
                 services.AddSingleton<IDiskRoom>(Room);
+                more?.Invoke(services);
             }
         );
 

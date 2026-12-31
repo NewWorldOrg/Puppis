@@ -155,6 +155,23 @@ public static class DriverApi
 
         RequestDelegate prepareDisk = context => PrepareDiskAsync(context, disks);
 
+        RecordingMover mover = app.Services.GetRequiredService<RecordingMover>();
+
+        RequestDelegate listMoves = context =>
+            Write(context, StatusCodes.Status200OK, mover.Moves, DriverJson.Context.IReadOnlyListRecordingMoveDto);
+
+        RequestDelegate stopMove = async context =>
+            await Write(
+                context,
+                StatusCodes.Status200OK,
+                await mover.StopTheCopyAsync(context.RequestAborted),
+                DriverJson.Context.IReadOnlyListRecordingMoveDto
+            );
+
+        RequestDelegate beginMove = context => BeginMoveAsync(context, mover);
+
+        RequestDelegate eraseMoveSource = context => EraseMoveSourceAsync(context, mover);
+
         RequestDelegate card = context => ShowCardAsync(context, cards);
 
         CardLender? lender = app.Services.GetService<CardLendingServer>()?.Lender;
@@ -211,6 +228,13 @@ public static class DriverApi
         app.MapGet(DriverEndpoints.Storage, storage);
         app.MapGet(DriverEndpoints.Disks, listDisks);
         app.MapPost(DriverEndpoints.Disks, prepareDisk);
+        app.MapGet(DriverEndpoints.Moves, listMoves);
+        app.MapPost(DriverEndpoints.Moves, beginMove);
+        app.MapDelete(DriverEndpoints.Moves, stopMove);
+        app.MapDelete(
+            $"{DriverEndpoints.Moves}/{{recordingId}}/{DriverEndpoints.MoveSourceSegment}",
+            eraseMoveSource
+        );
         app.MapGet(DriverEndpoints.Events, events);
         app.MapDelete($"{DriverEndpoints.Recordings}/{{id}}", eraseRecording);
         app.MapPost(DriverEndpoints.StrayFiles, eraseStrayFile);
@@ -914,6 +938,108 @@ public static class DriverApi
 
         await Problem(context, status, title, prepared.Detail);
     }
+
+    private static async Task BeginMoveAsync(HttpContext context, RecordingMover mover)
+    {
+        RecordingMoveRequest? request;
+
+        try
+        {
+            request = await context.Request.ReadFromJsonAsync(
+                DriverJson.Context.RecordingMoveRequest,
+                context.RequestAborted
+            );
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error)
+            when (error is JsonException or InvalidOperationException or BadHttpRequestException)
+        {
+            await Problem(
+                context,
+                StatusCodes.Status400BadRequest,
+                "malformedRequest",
+                $"The body is not the JSON this driver reads: {error.Message}"
+            );
+
+            return;
+        }
+
+        MoveAnswer answer = await mover.BeginAsync(request, context.RequestAborted);
+
+        if (answer.Move is { } move && answer.Refusal is MoveRefusal.None)
+        {
+            await Write(context, StatusCodes.Status202Accepted, move, DriverJson.Context.RecordingMoveDto);
+
+            return;
+        }
+
+        (int status, string title) = Outcome(answer.Refusal);
+
+        await Problem(context, status, title, answer.Detail);
+    }
+
+    private static async Task EraseMoveSourceAsync(HttpContext context, RecordingMover mover)
+    {
+        string recordingId = context.Request.RouteValues["recordingId"] as string ?? string.Empty;
+        string? from = context.Request.Query[DriverEndpoints.FromQuery];
+        string? to = context.Request.Query[DriverEndpoints.ToQuery];
+
+        SourceErasure erasure = mover.EraseSource(recordingId, from, to);
+
+        if (erasure.Refusal is not MoveRefusal.None)
+        {
+            (int status, string title) = Outcome(erasure.Refusal);
+
+            await Problem(context, status, title, erasure.Detail);
+
+            return;
+        }
+
+        await Write(
+            context,
+            StatusCodes.Status200OK,
+            new RecordingErasedDto
+            {
+                RecordingId = recordingId,
+                FileRemoved = erasure.FileRemoved,
+            },
+            DriverJson.Context.RecordingErasedDto
+        );
+    }
+
+    private static (int Status, string Title) Outcome(MoveRefusal refusal) =>
+        refusal switch
+        {
+            MoveRefusal.UnknownOutputRoot => (
+                StatusCodes.Status400BadRequest,
+                SessionRefusalTitles.UnknownOutputRoot
+            ),
+            MoveRefusal.RootOutOfReach => (
+                StatusCodes.Status503ServiceUnavailable,
+                SessionRefusalTitles.OutputUnavailable
+            ),
+            MoveRefusal.BeingWritten => (
+                StatusCodes.Status409Conflict,
+                SessionRefusalTitles.RecordingInProgress
+            ),
+            MoveRefusal.FileLeftBehind => (
+                StatusCodes.Status503ServiceUnavailable,
+                SessionRefusalTitles.FileLeftBehind
+            ),
+            MoveRefusal.MoveUnderWay => (StatusCodes.Status409Conflict, MoveProblems.MoveUnderWay),
+            MoveRefusal.DiskIsRecording => (StatusCodes.Status409Conflict, MoveProblems.DiskIsRecording),
+            MoveRefusal.SourceMissing => (StatusCodes.Status404NotFound, MoveProblems.SourceMissing),
+            MoveRefusal.NoRoomLeft => (StatusCodes.Status409Conflict, MoveProblems.NoRoomLeft),
+            MoveRefusal.TargetHoldsAnotherFile => (
+                StatusCodes.Status409Conflict,
+                MoveProblems.TargetHoldsAnotherFile
+            ),
+            MoveRefusal.TargetNotInPlace => (StatusCodes.Status409Conflict, MoveProblems.TargetNotInPlace),
+            _ => (StatusCodes.Status400BadRequest, SessionRefusalTitles.Rejected),
+        };
 
     private static async Task EraseStrayFileAsync(HttpContext context, StrayFileEraser eraser)
     {

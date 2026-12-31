@@ -288,6 +288,18 @@ public static class DriverHost
         );
         builder.Services.AddHostedService(provider => provider.GetRequiredService<ReceptionStore>());
         builder.Services.AddHostedService<RecordingDisksStartup>();
+        builder.Services.TryAddSingleton(MovePace.Default);
+        builder.Services.TryAddSingleton<IMoveFiles, MoveFiles>();
+        builder.Services.AddSingleton(provider => new RecordingMover(
+            provider.GetRequiredService<RecordingDisks>(),
+            provider.GetRequiredService<TunerSessionManager>(),
+            provider.GetRequiredService<ILogger<RecordingMover>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<MovePace>(),
+            provider.GetRequiredService<IDiskRoom>(),
+            provider.GetRequiredService<IMoveFiles>()
+        ));
+        builder.Services.AddHostedService(provider => provider.GetRequiredService<RecordingMover>());
         builder.Services.AddHostedService(provider =>
             provider.GetRequiredService<TunerSessionManager>()
         );
