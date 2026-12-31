@@ -28,6 +28,16 @@ public sealed class ReadmeDefaultsTests
     }
 
     [Fact]
+    public void TheFolderTheReadmeSaysDisksAreLookedForInIsTheOneTheDriverUses()
+    {
+        Assert.Contains(
+            $"既定は `{DriverConfiguration.DefaultDisksFolder}`",
+            Row("disksFolder"),
+            StringComparison.Ordinal
+        );
+    }
+
+    [Fact]
     public void TheVariableTheReadmeNamesForTheConfigurationIsTheOneTheDriverReads()
     {
         Assert.Contains(
