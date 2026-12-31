@@ -62,31 +62,68 @@ public sealed class FileSystemRuleTests
     }
 
     [Fact]
-    public void TheOnlyFilesOpenedForWritingAreTheRecordingTheCopyOfOneBeingMovedTheLedgerBesideTheConfigurationAndTheLinesNobodyHasRead()
+    public void TheOnlyFilesOpenedForWritingAreTheRecordingTheCopyOfOneBeingMovedTheLedgerBesideTheConfigurationTheLinesNobodyHasReadAndTheProbeOfAnOutputRoot()
     {
         Assert.Equal(
             [
+                "/Puppis.Driver/Configuration/AtomicFile.cs FileMode.",
                 "/Puppis.Driver/Configuration/AtomicFile.cs newFileStream",
+                "/Puppis.Driver/Ipc/StorageViews.cs FileMode.",
+                "/Puppis.Driver/Logs/DriverLogFile.cs FileMode.",
                 "/Puppis.Driver/Logs/DriverLogFile.cs newFileStream",
+                "/Puppis.Driver/Recording/RecordingMover.cs FileMode.",
                 "/Puppis.Driver/Recording/RecordingMover.cs newFileStream",
+                "/Puppis.Driver/Recording/RecordingWriter.cs FileMode.",
                 "/Puppis.Driver/Recording/RecordingWriter.cs newFileStream",
             ],
-            Inventory.Where(entry => entry.EndsWith("newFileStream", StringComparison.Ordinal)).ToArray());
+            Inventory
+                .Where(entry => entry.EndsWith("newFileStream", StringComparison.Ordinal)
+                    || entry.EndsWith("FileMode.", StringComparison.Ordinal))
+                .ToArray());
     }
 
     [Fact]
-    public void TheOnlyFilesRemovedUnderAnOutputRootAreARecordingOfItsOwnAFileNobodyOwnsAndTheTwoEndsOfAMove()
+    public void TheOnlyFilesRemovedUnderAnOutputRootAreARecordingOfItsOwnAFileNobodyOwnsTheTwoEndsOfAMoveAndAProbeLeftBehind()
     {
+        string[] removesOutsideEveryOutputRoot =
+        [
+            "/Puppis.Driver/Configuration/AtomicFile.cs File.Delete",
+            "/Puppis.Driver/Configuration/DriverConfigurationReader.cs File.Delete",
+            "/Puppis.Driver/Ipc/DriverSocket.cs File.Delete",
+            "/Puppis.Driver/Logs/DriverLogFile.cs File.Delete",
+        ];
+
         Assert.Equal(
             [
+                "/Puppis.Driver/Ipc/StorageViews.cs File.Delete",
                 "/Puppis.Driver/Recording/RecordingEraser.cs File.Delete",
                 "/Puppis.Driver/Recording/RecordingMover.cs File.Delete",
                 "/Puppis.Driver/Recording/StrayFileEraser.cs File.Delete",
             ],
             Inventory
-                .Where(entry => entry.StartsWith("/Puppis.Driver/Recording/", StringComparison.Ordinal))
                 .Where(entry => entry.EndsWith("File.Delete", StringComparison.Ordinal))
+                .Except(removesOutsideEveryOutputRoot, StringComparer.Ordinal)
                 .ToArray());
+        Assert.Subset(Inventory.ToHashSet(StringComparer.Ordinal), removesOutsideEveryOutputRoot.ToHashSet(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void TheProbeOfAnOutputRootWritesOneFileUnderANameOfItsOwnAndRemovesNothingUnderAnyOtherName()
+    {
+        string source = Driver("Ipc", "StorageViews.cs");
+
+        Assert.Equal(["File.Delete", "FileMode."], FileSystemRules.WhatCouldChangeWhatIsOnDiskIn(source));
+        Assert.Contains("public const string WriteProbePrefix = \".carina-write-probe.\";", source, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(path, WriteProbePrefix + Guid.NewGuid().ToString(\"N\")),", source, StringComparison.Ordinal);
+        Assert.Equal(2, source.Split("FileMode.").Length);
+        Assert.Contains("Mode = FileMode.CreateNew,", source, StringComparison.Ordinal);
+        Assert.Contains("Options = FileOptions.DeleteOnClose,", source, StringComparison.Ordinal);
+        Assert.Equal(2, source.Split("File.Delete(").Length);
+        Assert.Contains("File.Delete(leftover);", source, StringComparison.Ordinal);
+        Assert.Contains(
+            "foreach (string leftover in Directory.EnumerateFiles(path, WriteProbePrefix + \"*\"))",
+            source,
+            StringComparison.Ordinal);
     }
 
     [Fact]

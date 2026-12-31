@@ -115,10 +115,12 @@ invariant, not every way, and its self-check states what walks past it.
   the copy of a recording being moved under another name, the atomic file
   writer, which puts the ledger beside the configuration, the reception records
   in the state directory and the mark in the folder made on a disk that was
-  found, and the log file, which keeps in the state directory the lines the app
-  has not read yet, are the only places that open a file for writing, and the two
-  erasers and the mover, which removes only the copy it wrote or the source it
-  was asked to remove and puts that copy in place by a rename, are the only
+  found, the log file, which keeps in the state directory the lines the app has
+  not read yet, and the write probe, which puts one file under a name of its own
+  in an output root to learn whether it can be written, are the only places that
+  open a file for writing, and the two erasers, the mover, which removes only the
+  copy it wrote or the source it was asked to remove and puts that copy in place
+  by a rename, and the write probe, which removes only probes, are the only
   places that delete under an output root.
 - **The recording and the count come from the same chunk.** The session's read
   loop hands each chunk to the writer and then to the counter, because a second
