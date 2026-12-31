@@ -728,11 +728,13 @@ public sealed class TunerSessionManager(
             return true;
         }
 
-        if (places.MeasurementIsOverdue(request.OutputRoot))
+        bool onAFoundDisk = !configuration.TryResolveOutputRoot(request.OutputRoot, out _);
+
+        if (onAFoundDisk && places.MeasurementIsOverdue(request.OutputRoot))
         {
             refusal = SessionStart.Refused(
                 SessionRefusal.OutputUnavailable,
-                $"The output root '{request.OutputRoot}' has not yet answered how much room it has, so nothing is started on it until it does."
+                $"The disk behind the output root '{request.OutputRoot}' has not yet answered how much room it has, so nothing is started on it until it does."
             );
 
             return false;
