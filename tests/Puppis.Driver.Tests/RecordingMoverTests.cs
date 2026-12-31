@@ -1404,6 +1404,54 @@ public sealed class RecordingMoverTests
         Assert.NotNull(free);
     }
 
+    [Fact]
+    public async Task ACopyIsNotLeftBehindWhenTheDiskItWasReadFromIsFoundChangedOnceItWasReadBack()
+    {
+        MoveBench? going = null;
+        var files = new ChangingBeforeTheReadBack(() => going!.Disks.ChangeTheDiskIn("spare", DiskChange.AnotherName));
+
+        await using MoveBench bench = await MoveBench.Start(files: files);
+
+        going = bench;
+
+        byte[] written = bench.Holding("k-1", under: bench.Third);
+
+        Assert.Equal(MoveRefusal.None, (await bench.Begin("k-1", MoveBench.Spare, MoveBench.Shelf)).Refusal);
+
+        RecordingMoveDto failed = bench.RunToTheEnd();
+
+        Assert.Equal(MoveStates.Failed, failed.State);
+        Assert.Equal(SessionRefusalTitles.OutputUnavailable, failed.Problem);
+        Assert.Empty(Directory.GetFiles(bench.To, ".carina-moving.*"));
+        Assert.False(File.Exists(Kept(bench.To, "k-1")));
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.Third, "k-1")));
+    }
+
+    private sealed class ChangingBeforeTheReadBack(Action change) : IMoveFiles
+    {
+        private readonly MoveFiles files = new();
+
+        private int changed;
+
+        public FileStream OpenToRead(string path)
+        {
+            bool readsTheCopyBack = Path.GetFileName(path).StartsWith(MovingFile.Prefix, StringComparison.Ordinal);
+
+            if (readsTheCopyBack && Interlocked.Exchange(ref changed, 1) is 0)
+            {
+                change();
+            }
+
+            return files.OpenToRead(path);
+        }
+
+        public FileStream OpenToWrite(string path) => files.OpenToWrite(path);
+
+        public void Remove(string path) => files.Remove(path);
+
+        public IEnumerable<string> LeftBehind(string directory) => files.LeftBehind(directory);
+    }
+
     [Theory]
     [InlineData(DiskChange.AnotherName)]
     [InlineData(DiskChange.NoMark)]

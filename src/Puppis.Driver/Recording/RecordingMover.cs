@@ -710,6 +710,8 @@ public sealed class RecordingMover(
 
             if (Lost(move, from, to))
             {
+                Discard(temporary, move.Request.To);
+
                 return;
             }
 
