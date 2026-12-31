@@ -152,12 +152,30 @@ public sealed class FileSystemRuleTests
                 .Where(line => line.StartsWith("opener.Remove(", StringComparison.Ordinal))
                 .ToArray());
         Assert.Equal(2, source.Split("File.Move(").Length);
-        Assert.Contains("File.Move(temporary, target);", source, StringComparison.Ordinal);
+        Assert.Contains("File.Move(temporary, target, overwrite: true);", source, StringComparison.Ordinal);
         Assert.Equal(2, source.Split("FileMode.Create").Length);
         Assert.Contains("opener.OpenToWrite(temporary)", source, StringComparison.Ordinal);
         Assert.Equal(2, source.Split("opener.OpenToWrite(").Length);
         Assert.Contains("Path.Combine(to, MovingFile.Of(request.RecordingId))", source, StringComparison.Ordinal);
         Assert.Contains("Directory.EnumerateFiles(directory, MovingFile.Prefix + \"*\")", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARecordingIsPutInPlaceByTheMoveThatOnlyRenamesAndNeverFallsBackToACopy()
+    {
+        string source = File.ReadAllText(Path.Combine(
+            RepositoryLayout.SourceDirectory,
+            "Puppis.Driver",
+            "Recording",
+            "RecordingMover.cs"));
+
+        Assert.Equal(
+            ["File.Move(temporary, target, overwrite: true);"],
+            source
+                .Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("File.Move(", StringComparison.Ordinal))
+                .ToArray());
     }
 
     [Fact]

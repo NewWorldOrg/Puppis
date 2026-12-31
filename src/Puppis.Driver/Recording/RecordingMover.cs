@@ -509,7 +509,7 @@ public sealed class RecordingMover(
                 return;
             }
 
-            File.Move(temporary, target);
+            File.Move(temporary, target, overwrite: true);
             Place(move, to, read);
         }
         catch (OperationCanceledException)
