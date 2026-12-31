@@ -1013,6 +1013,24 @@ public sealed class RecordingMoverTests
     }
 
     [Fact]
+    public async Task AFileWhoseNameStopsWhereTheNameOfACopyGoesOnIsNoLeftoverAndHoldsUpNoMove()
+    {
+        await using MoveBench bench = await MoveBench.Start(
+            arrange: disks => File.WriteAllBytes(Path.Combine(disks.Recordings, ".carina-moving"), [1]),
+            onceTheDisksWereLookedAt: looked => File.WriteAllBytes(Path.Combine(looked.To, ".carina-moving"), [2])
+        );
+        byte[] written = bench.Holding("k-1");
+
+        MoveAnswer begun = await bench.Begin("k-1");
+
+        Assert.Equal(MoveRefusal.None, begun.Refusal);
+        Assert.Equal(MoveStates.Placed, bench.RunToTheEnd().State);
+        Assert.Equal(written, File.ReadAllBytes(Kept(bench.To, "k-1")));
+        Assert.Equal([1], File.ReadAllBytes(Path.Combine(bench.From, ".carina-moving")));
+        Assert.Equal([2], File.ReadAllBytes(Path.Combine(bench.To, ".carina-moving")));
+    }
+
+    [Fact]
     public async Task WhenTheDriverStopsACopyUnderWayIsStoppedAndRemoved()
     {
         MoveBench bench = await MoveBench.Start();

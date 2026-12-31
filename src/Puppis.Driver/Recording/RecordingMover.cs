@@ -58,7 +58,9 @@ public sealed class MoveFiles : IMoveFiles
     public void Remove(string path) => File.Delete(path);
 
     public IEnumerable<string> LeftBehind(string directory) =>
-        Directory.EnumerateFiles(directory, MovingFile.Prefix + "*");
+        Directory
+            .EnumerateFiles(directory, MovingFile.Prefix + "*")
+            .Where(path => Path.GetFileName(path).StartsWith(MovingFile.Prefix, StringComparison.Ordinal));
 }
 
 public enum MoveRefusal

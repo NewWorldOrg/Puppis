@@ -191,7 +191,11 @@ public sealed class FileSystemRuleTests
         Assert.Contains("opener.OpenToWrite(temporary)", source, StringComparison.Ordinal);
         Assert.Equal(2, source.Split("opener.OpenToWrite(").Length);
         Assert.Contains("Path.Combine(to, MovingFile.Of(request.RecordingId))", source, StringComparison.Ordinal);
-        Assert.Contains("Directory.EnumerateFiles(directory, MovingFile.Prefix + \"*\")", source, StringComparison.Ordinal);
+        Assert.Contains(".EnumerateFiles(directory, MovingFile.Prefix + \"*\")", source, StringComparison.Ordinal);
+        Assert.Contains(
+            ".Where(path => Path.GetFileName(path).StartsWith(MovingFile.Prefix, StringComparison.Ordinal));",
+            source,
+            StringComparison.Ordinal);
     }
 
     [Fact]
