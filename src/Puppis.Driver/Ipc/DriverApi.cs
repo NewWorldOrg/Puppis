@@ -145,6 +145,16 @@ public static class DriverApi
                 DriverJson.Context.IReadOnlyListStorageRootDto
             );
 
+        RequestDelegate listDisks = async context =>
+            await Write(
+                context,
+                StatusCodes.Status200OK,
+                await disks.DisksAsync(context.RequestAborted),
+                DriverJson.Context.IReadOnlyListStorageDiskDto
+            );
+
+        RequestDelegate prepareDisk = context => PrepareDiskAsync(context, disks);
+
         RequestDelegate card = context => ShowCardAsync(context, cards);
 
         CardLender? lender = app.Services.GetService<CardLendingServer>()?.Lender;
@@ -199,6 +209,8 @@ public static class DriverApi
         app.MapDelete($"{DriverEndpoints.Sessions}/{{id}}", stopSession);
         app.MapGet($"{DriverEndpoints.Sessions}/{{id}}/stream", stream);
         app.MapGet(DriverEndpoints.Storage, storage);
+        app.MapGet(DriverEndpoints.Disks, listDisks);
+        app.MapPost(DriverEndpoints.Disks, prepareDisk);
         app.MapGet(DriverEndpoints.Events, events);
         app.MapDelete($"{DriverEndpoints.Recordings}/{{id}}", eraseRecording);
         app.MapPost(DriverEndpoints.StrayFiles, eraseStrayFile);
@@ -856,6 +868,53 @@ public static class DriverApi
         );
     }
 
+    private static async Task PrepareDiskAsync(HttpContext context, RecordingDisks disks)
+    {
+        PrepareDiskRequest? request;
+
+        try
+        {
+            request = await context.Request.ReadFromJsonAsync(
+                DriverJson.Context.PrepareDiskRequest,
+                context.RequestAborted
+            );
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error)
+            when (error is JsonException or InvalidOperationException or BadHttpRequestException)
+        {
+            await Problem(
+                context,
+                StatusCodes.Status400BadRequest,
+                "malformedRequest",
+                $"The body is not the JSON this driver reads: {error.Message}"
+            );
+
+            return;
+        }
+
+        DiskPreparation prepared = await disks.PrepareAsync(request?.Folder, context.RequestAborted);
+
+        if (prepared.Disk is { } disk && prepared.Refusal is DiskPreparationRefusal.None)
+        {
+            await Write(context, StatusCodes.Status200OK, disk, DriverJson.Context.StorageDiskDto);
+
+            return;
+        }
+
+        (int status, string title) = prepared.Refusal switch
+        {
+            DiskPreparationRefusal.UnknownDisk => (StatusCodes.Status404NotFound, DiskRefusalTitles.UnknownDisk),
+            DiskPreparationRefusal.NotUsable => (StatusCodes.Status409Conflict, DiskRefusalTitles.DiskNotUsable),
+            _ => (StatusCodes.Status503ServiceUnavailable, DiskRefusalTitles.DiskNotWritable),
+        };
+
+        await Problem(context, status, title, prepared.Detail);
+    }
+
     private static async Task EraseStrayFileAsync(HttpContext context, StrayFileEraser eraser)
     {
         StrayFileErasureRequest? request;
@@ -920,6 +979,10 @@ public static class DriverApi
                 SessionRefusalTitles.StrayFileChanged
             ),
             ErasureRefusal.NotARecording => (
+                StatusCodes.Status400BadRequest,
+                SessionRefusalTitles.Rejected
+            ),
+            ErasureRefusal.MarksTheDisk => (
                 StatusCodes.Status400BadRequest,
                 SessionRefusalTitles.Rejected
             ),

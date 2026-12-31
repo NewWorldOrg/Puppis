@@ -22,9 +22,12 @@ public enum DiskPreparationRefusal
 public sealed record DiskPreparation(
     DiskPreparationRefusal Refusal,
     string Detail,
-    string? Name = null,
+    StorageDiskDto? Disk = null,
     string? Problem = null
-);
+)
+{
+    public string? Name => Disk?.Name;
+}
 
 public sealed class RecordingDisks(
     DriverConfiguration configuration,
@@ -155,6 +158,22 @@ public sealed class RecordingDisks(
         }
     }
 
+    public async Task<IReadOnlyList<StorageDiskDto>> DisksAsync(CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<FoundDisk> found = Found();
+
+        Forget(found);
+
+        (FoundDisk Disk, Running Survey)[] asked = [.. found.Select(disk => (disk, Surveyed(disk)))];
+
+        await Settled([.. asked.Select(one => one.Survey)], DisksWait, cancellationToken);
+
+        lock (gate)
+        {
+            return [.. asked.Select(one => Described(one.Disk, one.Survey))];
+        }
+    }
+
     public async Task<DiskPreparation> PrepareAsync(string? folder, CancellationToken cancellationToken = default)
     {
         await preparing.WaitAsync(cancellationToken);
@@ -168,6 +187,11 @@ public sealed class RecordingDisks(
             preparing.Release();
         }
     }
+
+    public bool HoldsTheMark(string? name, string? path) =>
+        !configuration.TryResolveOutputRoot(name, out _)
+        && TryResolve(name, out _)
+        && IsCalled(DiskMarker.FileName, path);
 
     public IReadOnlyList<FoundDisk> Found()
     {
@@ -200,32 +224,32 @@ public sealed class RecordingDisks(
             );
         }
 
-        if (disk.Problem is not null)
-        {
-            return Unusable(disk, disk.Problem);
-        }
-
         Running survey = Surveyed(disk);
 
         await Settled([survey], DisksWait, cancellationToken);
 
-        if (!survey.Work.IsCompletedSuccessfully)
+        StorageDiskDto seen;
+
+        lock (gate)
         {
-            return Unusable(disk, DiskProblems.Unmeasured);
+            seen = Described(disk, survey);
         }
 
-        return (await survey.Work).Mark switch
+        if (seen.Name is not null && seen.Problem is null or DiskProblems.NoRoomLeft or DiskProblems.NotWritable)
         {
-            { State: DiskMarking.Named, Name: { } already } => NameOn(disk) is null
-                ? Unusable(disk, DiskProblems.NameUsedTwice)
-                : new DiskPreparation(DiskPreparationRefusal.None, string.Empty, already),
-            { State: DiskMarking.Taken } => Unusable(disk, DiskProblems.FolderTaken),
-            null => Unwritten(disk),
-            _ => await WriteAsync(disk, cancellationToken),
-        };
+            return new DiskPreparation(DiskPreparationRefusal.None, string.Empty, seen);
+        }
+
+        return seen.Problem is null
+            ? await WriteAsync(disk, seen, cancellationToken)
+            : Unusable(disk, seen.Problem);
     }
 
-    private async Task<DiskPreparation> WriteAsync(FoundDisk disk, CancellationToken cancellationToken)
+    private async Task<DiskPreparation> WriteAsync(
+        FoundDisk disk,
+        StorageDiskDto seen,
+        CancellationToken cancellationToken
+    )
     {
         string name = NewNameFor(disk.Folder);
         Task<bool> writing = Task.Run(() => Written(disk, name), CancellationToken.None);
@@ -246,14 +270,14 @@ public sealed class RecordingDisks(
 
         log.LogInformation("The disk in folder {Folder} was marked as {Name}.", disk.Folder, name);
 
-        return new DiskPreparation(DiskPreparationRefusal.None, string.Empty, name);
+        return new DiskPreparation(DiskPreparationRefusal.None, string.Empty, seen with { Name = name });
     }
 
     private bool Written(FoundDisk disk, string name)
     {
         try
         {
-            DiskMarker.Write(disk.MountPoint, name);
+            rooms.WriteMark(disk.MountPoint, name);
             Remember(disk, DiskMark.Named(name));
 
             return true;
@@ -264,6 +288,54 @@ public sealed class RecordingDisks(
 
             return false;
         }
+    }
+
+    private StorageDiskDto Described(FoundDisk disk, Running running)
+    {
+        Survey? survey = running.Work.IsCompletedSuccessfully ? running.Work.Result : null;
+        string? name = survey?.Mark is { } read ? read.Name : marked.GetValueOrDefault(disk.MountPoint);
+
+        return new StorageDiskDto
+        {
+            Folder = disk.Folder,
+            Filesystem = disk.Filesystem,
+            FreeBytes = survey?.Room?.FreeBytes ?? 0,
+            TotalBytes = survey?.Room?.TotalBytes ?? 0,
+            Name = name,
+            Problem = ProblemOf(disk, survey, name),
+        };
+    }
+
+    private string? ProblemOf(FoundDisk disk, Survey? survey, string? name)
+    {
+        if (survey?.Room is { FreeBytes: 0 })
+        {
+            return DiskProblems.NoRoomLeft;
+        }
+
+        if (disk.Problem is not null)
+        {
+            return disk.Problem;
+        }
+
+        if (survey?.Room is not { } measured || survey.Mark is not { } mark)
+        {
+            return DiskProblems.Unmeasured;
+        }
+
+        if (name is not null && !LeadsToOneDisk(name))
+        {
+            return DiskProblems.NameUsedTwice;
+        }
+
+        if (mark.State is DiskMarking.Taken)
+        {
+            return DiskProblems.FolderTaken;
+        }
+
+        return disk.ReadOnly || (mark.State is DiskMarking.Named && !measured.Writable)
+            ? DiskProblems.NotWritable
+            : null;
     }
 
     private static DiskPreparation Unusable(FoundDisk disk, string problem) =>

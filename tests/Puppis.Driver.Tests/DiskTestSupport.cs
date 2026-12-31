@@ -104,6 +104,20 @@ public sealed class ScriptedDiskRoom : IDiskRoom
             : real.Measure(directory, probeWriting);
     }
 
+    public void HoldWriting(string mountPoint) => Hold(WritingOn(mountPoint));
+
+    public void ReleaseWriting(string mountPoint) => Release(WritingOn(mountPoint));
+
+    public int WritesAskedOn(string mountPoint) => AskedAbout(WritingOn(mountPoint));
+
+    public void WriteMark(string mountPoint, string name)
+    {
+        Reach(WritingOn(mountPoint));
+        real.WriteMark(mountPoint, name);
+    }
+
+    private static string WritingOn(string mountPoint) => "writing the mark on " + mountPoint;
+
     private void Reach(string path)
     {
         asked.AddOrUpdate(path, 1, (_, before) => before + 1);
@@ -154,6 +168,20 @@ public sealed class DiskBench : IDisposable
 
         return mountPoint;
     }
+
+    public void LetItGiveUp(Task waiting, TimeSpan limit) =>
+        Assert.True(
+            SpinWait.SpinUntil(
+                () =>
+                {
+                    Clock.Advance(limit);
+
+                    return waiting.IsCompleted;
+                },
+                TimeSpan.FromSeconds(20)
+            ),
+            "Nothing gave up however far the clock was moved."
+        );
 
     public string PlainFolder(string folder) => Directory.CreateDirectory(Path.Combine(Folder, folder)).FullName;
 

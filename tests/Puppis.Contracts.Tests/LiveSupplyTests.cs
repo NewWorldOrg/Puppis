@@ -25,6 +25,7 @@ public sealed class LiveSupplyTests
                 "/conditional-access-card",
                 "/card-reader",
                 "/logs",
+                "/disks",
             ],
             DriverEndpoints.All);
     }

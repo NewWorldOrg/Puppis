@@ -1,5 +1,34 @@
 namespace Puppis.Contracts;
 
+public sealed record StorageDiskDto
+{
+    public string Folder { get; init; } = string.Empty;
+
+    public string? Filesystem { get; init; }
+
+    public long FreeBytes { get; init; }
+
+    public long TotalBytes { get; init; }
+
+    public string? Name { get; init; }
+
+    public string? Problem { get; init; }
+}
+
+public sealed record PrepareDiskRequest
+{
+    public string Folder { get; init; } = string.Empty;
+}
+
+public static class DiskRefusalTitles
+{
+    public const string UnknownDisk = "unknownDisk";
+
+    public const string DiskNotUsable = "diskNotUsable";
+
+    public const string DiskNotWritable = "diskNotWritable";
+}
+
 public static class DiskProblems
 {
     public const string NoRoomLeft = "noRoomLeft";

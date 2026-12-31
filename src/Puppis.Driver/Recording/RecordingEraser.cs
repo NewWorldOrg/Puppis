@@ -23,6 +23,8 @@ public enum ErasureRefusal
     NotUnderTheRoot = 6,
 
     FileChanged = 7,
+
+    MarksTheDisk = 8,
 }
 
 public sealed record FileErasure

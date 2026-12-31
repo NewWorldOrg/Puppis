@@ -26,6 +26,8 @@ public static class DriverEndpoints
 
     public const string Storage = "/storage";
 
+    public const string Disks = "/disks";
+
     public const string Recordings = "/recordings";
 
     public const string StrayFiles = "/stray-files";
@@ -127,5 +129,6 @@ public static class DriverEndpoints
         ConditionalAccessCard,
         CardReader,
         Logs,
+        Disks,
     ];
 }

@@ -81,6 +81,15 @@ public sealed class StrayFileEraser(
             );
         }
 
+        if (disks.HoldsTheMark(request.OutputRoot, request.Path))
+        {
+            return FileErasure.Refused(
+                ErasureRefusal.MarksTheDisk,
+                $"'{request.Path}' is what names the disk behind output root '{request.OutputRoot}'; without it "
+                    + "the recordings on that disk could no longer be found, so it stays where it is."
+            );
+        }
+
         string? recordingId = RecordingNamedBy(request.Path);
         using IDisposable? claim = recordingId is null
             ? null

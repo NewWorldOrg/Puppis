@@ -9,6 +9,8 @@ public interface IDiskRoom
     DiskMark Mark(string mountPoint);
 
     RoomReading Measure(string directory, bool probeWriting);
+
+    void WriteMark(string mountPoint, string name);
 }
 
 public sealed class DiskRoom : IDiskRoom
@@ -17,4 +19,6 @@ public sealed class DiskRoom : IDiskRoom
 
     public RoomReading Measure(string directory, bool probeWriting) =>
         StorageViews.Measure(directory, probeWriting);
+
+    public void WriteMark(string mountPoint, string name) => DiskMarker.Write(mountPoint, name);
 }
