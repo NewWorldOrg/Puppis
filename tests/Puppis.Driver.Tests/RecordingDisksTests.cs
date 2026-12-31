@@ -144,6 +144,30 @@ public sealed class RecordingDisksTests
     }
 
     [Fact]
+    public async Task ADiskWhoseFolderIsALinkOutOfItHasItsFolderTakenAndItsNameLeadsNowhere()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Directory.CreateDirectory(Path.Combine(bench.Root, "elsewhere")).FullName;
+
+        File.WriteAllText(Path.Combine(elsewhere, ".carina-disk"), "alpha-0a1b2c3d\n");
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), elsewhere);
+
+        RecordingDisks disks = bench.Disks();
+        StorageDiskDto seen = Assert.Single(await disks.DisksAsync());
+        DiskPreparation refused = await disks.PrepareAsync("alpha");
+
+        Assert.Equal(DiskProblems.FolderTaken, seen.Problem);
+        Assert.Null(seen.Name);
+        Assert.False(disks.TryResolve("alpha-0a1b2c3d", out _));
+        Assert.Equal(["primary"], disks.Names);
+        Assert.False(bench.Room.Probed(Path.Combine(disk, "carina")));
+        Assert.Equal(DiskPreparationRefusal.NotUsable, refused.Refusal);
+        Assert.Equal(DiskProblems.FolderTaken, refused.Problem);
+        Assert.Equal([".carina-disk"], Directory.GetFileSystemEntries(elsewhere).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public async Task ADiskTheMarkCannotBeWrittenOnSaysItCouldNotBeWritten()
     {
         using var bench = new DiskBench();

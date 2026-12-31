@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 using Microsoft.Win32.SafeHandles;
@@ -68,6 +69,10 @@ public static partial class UnixFile
     private const int NoControllingTerminal = 0x100;
     private const int NonBlocking = 0x800;
     private const int CloseOnExec = 0x80000;
+    private const int FolderOnlyOnX64 = 0x10000;
+    private const int FolderOnlyOnArm64 = 0x4000;
+    private const int DoNotFollowOnX64 = 0x20000;
+    private const int DoNotFollowOnArm64 = 0x8000;
     private const int AdviseNotNeeded = 4;
 
     private static readonly int[] FoldersAreNotSyncedHere = [22, 38, 95];
@@ -132,33 +137,94 @@ public static partial class UnixFile
         return first == second;
     }
 
-    public static UnixReading ReadRegularFile(string path, int atMost)
+    public static HeldFolder HoldOwnFolder(string holder, string name)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(atMost);
+        ArgumentException.ThrowIfNullOrEmpty(holder);
+        RefuseAPath(name);
 
-        if (DoNotFollow is not { } doNotFollow)
+        int above = Open(holder, AFolderItself(holder));
+
+        if (above < 0)
         {
-            throw new IOException($"'{path}' is not read on this architecture, where a link could not be refused.");
-        }
-
-        int descriptor = Open(path, ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec | doNotFollow);
-
-        if (descriptor < 0)
-        {
-            return Unopened(path, Marshal.GetLastPInvokeError());
+            return HeldFolder.NotHeld(
+                WhatStandsThere(holder, Marshal.GetLastPInvokeError(), UnixEntryKind.Missing),
+                Path.Combine(holder, name)
+            );
         }
 
         try
         {
-            UnixEntryKind kind = KindBehind(descriptor, path);
-
-            return kind is UnixEntryKind.RegularFile
-                ? new UnixReading(kind, StartOf(descriptor, atMost, path))
-                : UnixReading.Of(kind);
+            return HeldBelow(above, name, Path.Combine(holder, name));
         }
         finally
         {
-            _ = Close(descriptor);
+            _ = Close(above);
+        }
+    }
+
+    public sealed class HeldFolder : IDisposable
+    {
+        private readonly string at;
+
+        private int descriptor;
+
+        internal HeldFolder(UnixEntryKind kind, int descriptor, string at)
+        {
+            Kind = kind;
+            this.descriptor = descriptor;
+            this.at = at;
+        }
+
+        public UnixEntryKind Kind { get; }
+
+        public string Path => string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{Held()}");
+
+        internal static HeldFolder NotHeld(UnixEntryKind kind, string at) => new(kind, -1, at);
+
+        public UnixReading ReadRegularFile(string name, int atMost)
+        {
+            RefuseAPath(name);
+            ArgumentOutOfRangeException.ThrowIfNegative(atMost);
+
+            string path = System.IO.Path.Combine(at, name);
+            int opened = OpenIn(Held(), name, ReadOnly | NonBlocking | NoControllingTerminal | CloseOnExec | DoNotFollow(path));
+
+            if (opened < 0)
+            {
+                return UnixReading.Of(WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other));
+            }
+
+            try
+            {
+                UnixEntryKind kind = KindBehind(opened, path);
+
+                return kind is UnixEntryKind.RegularFile
+                    ? new UnixReading(kind, StartOf(opened, atMost, path))
+                    : UnixReading.Of(kind);
+            }
+            finally
+            {
+                _ = Close(opened);
+            }
+        }
+
+        public void Dispose()
+        {
+            int held = Interlocked.Exchange(ref descriptor, -1);
+
+            if (held >= 0)
+            {
+                _ = Close(held);
+            }
+        }
+
+        private int Held()
+        {
+            int held = Volatile.Read(ref descriptor);
+
+            return held >= 0
+                ? held
+                : throw new InvalidOperationException($"'{at}' is not held as a folder, so nothing is reached through it.");
         }
     }
 
@@ -194,32 +260,89 @@ public static partial class UnixFile
     public static string Octal(UnixFileMode permissions) =>
         Convert.ToString((int)permissions, 8).PadLeft(4, '0');
 
-    private static int? DoNotFollow =>
+    private static HeldFolder HeldBelow(int above, string name, string path)
+    {
+        int below = OpenIn(above, name, AFolderItself(path));
+
+        if (below < 0)
+        {
+            return HeldFolder.NotHeld(WhatStandsThere(path, Marshal.GetLastPInvokeError(), UnixEntryKind.Other), path);
+        }
+
+        var held = new HeldFolder(UnixEntryKind.Directory, below, path);
+
+        try
+        {
+            if (DeviceBehind(above, path) == DeviceBehind(below, path))
+            {
+                return held;
+            }
+        }
+        catch
+        {
+            held.Dispose();
+
+            throw;
+        }
+
+        held.Dispose();
+
+        return HeldFolder.NotHeld(UnixEntryKind.Other, path);
+    }
+
+    private static void RefuseAPath(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+
+        if (name.Contains('/', StringComparison.Ordinal) || name is "." or "..")
+        {
+            throw new ArgumentException($"'{name}' is a path, and an entry of a held folder is asked for by its name alone.", nameof(name));
+        }
+    }
+
+    private static int AFolderItself(string path) =>
         RuntimeInformation.ProcessArchitecture switch
         {
-            Architecture.X64 => 0x20000,
-            Architecture.Arm64 => 0x8000,
-            _ => null,
+            Architecture.X64 => ReadOnly | CloseOnExec | FolderOnlyOnX64 | DoNotFollow(path),
+            Architecture.Arm64 => ReadOnly | CloseOnExec | FolderOnlyOnArm64 | DoNotFollow(path),
+            _ => throw NotOnThisArchitecture(path),
         };
 
-    private static UnixReading Unopened(string path, int error) =>
+    private static int DoNotFollow(string path) =>
+        RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => DoNotFollowOnX64,
+            Architecture.Arm64 => DoNotFollowOnArm64,
+            _ => throw NotOnThisArchitecture(path),
+        };
+
+    private static IOException NotOnThisArchitecture(string path) =>
+        new($"'{path}' is not opened on this architecture, where a link in its place could not be refused.");
+
+    private static UnixEntryKind WhatStandsThere(string path, int error, UnixEntryKind whenItIsNotWhatWasAskedFor) =>
         error switch
         {
-            NoSuchEntry or NotADirectory => UnixReading.Of(UnixEntryKind.Missing),
-            TooManyLinks or NoSuchDeviceOrAddress => UnixReading.Of(UnixEntryKind.Other),
-            _ => throw new IOException($"'{path}' could not be opened to be read (error {error})."),
+            NoSuchEntry => UnixEntryKind.Missing,
+            NotADirectory or TooManyLinks or NoSuchDeviceOrAddress => whenItIsNotWhatWasAskedFor,
+            _ => throw new IOException($"'{path}' could not be opened (error {error})."),
         };
 
-    private static UnixEntryKind KindBehind(int descriptor, string path)
+    private static UnixEntryKind KindBehind(int descriptor, string path) =>
+        KindOf(BitConverter.ToUInt32(StatBehind(descriptor, path, out int modeAt), modeAt));
+
+    private static ulong DeviceBehind(int descriptor, string path) =>
+        BitConverter.ToUInt64(StatBehind(descriptor, path, out _), DeviceAt);
+
+    private static byte[] StatBehind(int descriptor, string path, out int modeAt)
     {
         byte[] buffer = new byte[StatBufferSize];
 
-        if (!TryFieldOffsets(out int modeAt, out _, out _) || StatOfOpen(descriptor, buffer) is not 0)
+        if (!TryFieldOffsets(out modeAt, out _, out _) || StatOfOpen(descriptor, buffer) is not 0)
         {
-            throw new IOException($"'{path}' was opened, but what kind of entry it is could not be read.");
+            throw new IOException($"'{path}' was opened, but what it is could not be read.");
         }
 
-        return KindOf(BitConverter.ToUInt32(buffer, modeAt));
+        return buffer;
     }
 
     private static UnixEntryKind KindOf(uint mode) =>
@@ -328,6 +451,14 @@ public static partial class UnixFile
         SetLastError = true
     )]
     private static partial int Open(string path, int flags);
+
+    [LibraryImport(
+        "libc",
+        EntryPoint = "openat",
+        StringMarshalling = StringMarshalling.Utf8,
+        SetLastError = true
+    )]
+    private static partial int OpenIn(int folder, string name, int flags);
 
     [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static partial int StatOfOpen(int descriptor, byte[] buffer);

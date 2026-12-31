@@ -372,6 +372,25 @@ public sealed class DisksApiTests
     }
 
     [Fact]
+    public async Task ADiskWhoseFolderBecameALinkAfterItWasLookedAtIsNotWrittenThrough()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Directory.CreateDirectory(Path.Combine(bench.Root, "elsewhere")).FullName;
+
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), elsewhere);
+        bench.Room.MissTheMarkOn(disk);
+
+        await using DriverUnderTest driver = await bench.Driver();
+        using HttpClient client = driver.Client();
+        using HttpResponseMessage refused = await Prepare(client, "alpha");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(DiskRefusalTitles.DiskNotWritable, await TitleOf(refused));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Fact]
     public async Task ADiskThatDoesNotAnswerInEightSecondsIsNotPrepared()
     {
         using var bench = new DiskBench();

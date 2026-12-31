@@ -167,12 +167,126 @@ public sealed class UnixFileTests : IDisposable
         Assert.False(UnixFile.IsTheSameEntry(At("absent"), At("gone")));
     }
 
+    private UnixFile.HeldFolder Held(string name = "folder") => UnixFile.HoldOwnFolder(root, name);
+
+    private string In(string name, string folder = "folder") =>
+        Path.Combine(Directory.CreateDirectory(At(folder)).FullName, name);
+
+    [Fact]
+    public void AFolderOfAFolderIsHeldAndReachedThroughWhatHoldsIt()
+    {
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
+
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.Equal(UnixEntryKind.Directory, held.Kind);
+        Assert.Equal(["file"], Directory.GetFileSystemEntries(held.Path).Select(Path.GetFileName));
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Path.Combine(held.Path, "file")));
+    }
+
+    [Fact]
+    public void AFolderThatIsNotThereOrWhoseHolderIsNotAFolderIsMissing()
+    {
+        File.WriteAllText(At("file"), "x");
+
+        using UnixFile.HeldFolder absent = Held("absent");
+        using UnixFile.HeldFolder belowNothing = UnixFile.HoldOwnFolder(At("absent"), "folder");
+        using UnixFile.HeldFolder belowAFile = UnixFile.HoldOwnFolder(At("file"), "folder");
+
+        Assert.Equal(UnixEntryKind.Missing, absent.Kind);
+        Assert.Equal(UnixEntryKind.Missing, belowNothing.Kind);
+        Assert.Equal(UnixEntryKind.Missing, belowAFile.Kind);
+        Assert.Throws<InvalidOperationException>(() => absent.Path);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinkWhereTheFolderWouldBeIsNotHeld(bool toAFolder)
+    {
+        Directory.CreateDirectory(At("elsewhere"));
+        Directory.CreateSymbolicLink(At("folder"), toAFolder ? At("elsewhere") : At("absent"));
+
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.Equal(UnixEntryKind.Other, held.Kind);
+    }
+
+    [Fact]
+    public async Task AFileOrAPipeWhereTheFolderWouldBeIsNotHeldAndThePipeIsNotWaitedOn()
+    {
+        File.WriteAllText(At("file"), "x");
+        OddEntries.Pipe(At("pipe"));
+
+        using UnixFile.HeldFolder file = Held("file");
+        using UnixFile.HeldFolder pipe = await OddEntries.WithoutWaitingOn(At("pipe"), () => Held("pipe"));
+
+        Assert.Equal(UnixEntryKind.Other, file.Kind);
+        Assert.Equal(UnixEntryKind.Other, pipe.Kind);
+    }
+
+    [Fact]
+    public void AFolderOnAnotherDeviceThanWhatHoldsItIsNotHeld()
+    {
+        using UnixFile.HeldFolder held = UnixFile.HoldOwnFolder("/", "proc");
+
+        Assert.True(Directory.Exists("/proc/self"), "This test needs /proc, which every Linux machine mounts as a filesystem of its own.");
+        Assert.Equal(UnixEntryKind.Other, held.Kind);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("folder/below")]
+    [InlineData("/folder")]
+    public void AFolderIsAskedForByItsNameAndNeverByAPath(string name)
+    {
+        Directory.CreateDirectory(Path.Combine(At("folder"), "below"));
+
+        Assert.ThrowsAny<ArgumentException>(() => Held(name));
+
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.ThrowsAny<ArgumentException>(() => held.ReadRegularFile(name, 8));
+    }
+
+    [Fact]
+    public void AHeldFolderStaysTheSameFolderWhenALinkTakesItsName()
+    {
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
+        File.WriteAllBytes(In("file", "elsewhere"), [9]);
+
+        using UnixFile.HeldFolder held = Held();
+
+        Directory.Move(At("folder"), At("moved"));
+        Directory.CreateSymbolicLink(At("folder"), At("elsewhere"));
+
+        Assert.Equal([1, 2, 3], held.ReadRegularFile("file", 8).Bytes);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Path.Combine(held.Path, "file")));
+    }
+
+    [Fact]
+    public void AHeldFolderIsLetGoOnceAndReachesNothingAfterwards()
+    {
+        Directory.CreateDirectory(At("folder"));
+
+        UnixFile.HeldFolder held = Held();
+
+        held.Dispose();
+        held.Dispose();
+
+        Assert.Throws<InvalidOperationException>(() => held.Path);
+        Assert.Throws<InvalidOperationException>(() => held.ReadRegularFile("file", 8));
+    }
+
     [Fact]
     public void AnOrdinaryFileIsReadFromItsStart()
     {
-        File.WriteAllBytes(At("file"), [1, 2, 3]);
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
 
-        UnixReading read = UnixFile.ReadRegularFile(At("file"), 8);
+        using UnixFile.HeldFolder held = Held();
+        UnixReading read = held.ReadRegularFile("file", 8);
 
         Assert.Equal(UnixEntryKind.RegularFile, read.Kind);
         Assert.Equal([1, 2, 3], read.Bytes);
@@ -184,9 +298,10 @@ public sealed class UnixFileTests : IDisposable
     [InlineData(5)]
     public void NoMoreIsReadOfAFileThanWasAskedFor(int atMost)
     {
-        File.WriteAllBytes(At("file"), [1, 2, 3, 4, 5, 6, 7, 8]);
+        File.WriteAllBytes(In("file"), [1, 2, 3, 4, 5, 6, 7, 8]);
 
-        UnixReading read = UnixFile.ReadRegularFile(At("file"), atMost);
+        using UnixFile.HeldFolder held = Held();
+        UnixReading read = held.ReadRegularFile("file", atMost);
 
         Assert.Equal(UnixEntryKind.RegularFile, read.Kind);
         Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }[..atMost], read.Bytes);
@@ -195,19 +310,22 @@ public sealed class UnixFileTests : IDisposable
     [Fact]
     public void AnEmptyFileIsReadAsNothing()
     {
-        File.WriteAllBytes(At("file"), []);
+        File.WriteAllBytes(In("file"), []);
 
-        Assert.Equal(UnixEntryKind.RegularFile, UnixFile.ReadRegularFile(At("file"), 8).Kind);
-        Assert.Empty(UnixFile.ReadRegularFile(At("file"), 8).Bytes);
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.Equal(UnixEntryKind.RegularFile, held.ReadRegularFile("file", 8).Kind);
+        Assert.Empty(held.ReadRegularFile("file", 8).Bytes);
     }
 
     [Fact]
     public void AFileThatIsNotThereIsMissingWhenItIsRead()
     {
-        File.WriteAllText(At("file"), "x");
+        Directory.CreateDirectory(At("folder"));
 
-        Assert.Equal(UnixEntryKind.Missing, UnixFile.ReadRegularFile(At("absent"), 8).Kind);
-        Assert.Equal(UnixEntryKind.Missing, UnixFile.ReadRegularFile(Path.Combine(At("file"), "below"), 8).Kind);
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.Equal(UnixEntryKind.Missing, held.ReadRegularFile("absent", 8).Kind);
     }
 
     [Theory]
@@ -215,10 +333,11 @@ public sealed class UnixFileTests : IDisposable
     [InlineData(false)]
     public void ALinkIsNotFollowedToWhatItWouldRead(bool toSomething)
     {
-        File.WriteAllBytes(At("file"), [1, 2, 3]);
-        File.CreateSymbolicLink(At("link"), toSomething ? At("file") : At("absent"));
+        File.WriteAllBytes(In("file"), [1, 2, 3]);
+        File.CreateSymbolicLink(In("link"), toSomething ? In("file") : In("absent"));
 
-        UnixReading read = UnixFile.ReadRegularFile(At("link"), 8);
+        using UnixFile.HeldFolder held = Held();
+        UnixReading read = held.ReadRegularFile("link", 8);
 
         Assert.Equal(UnixEntryKind.Other, read.Kind);
         Assert.Empty(read.Bytes);
@@ -227,9 +346,10 @@ public sealed class UnixFileTests : IDisposable
     [Fact]
     public async Task APipeIsNotWaitedOnAndNothingIsReadFromIt()
     {
-        OddEntries.Pipe(At("pipe"));
+        OddEntries.Pipe(In("pipe"));
 
-        UnixReading read = await OddEntries.WithoutWaitingOn(At("pipe"), () => UnixFile.ReadRegularFile(At("pipe"), 8));
+        using UnixFile.HeldFolder held = Held();
+        UnixReading read = await OddEntries.WithoutWaitingOn(In("pipe"), () => held.ReadRegularFile("pipe", 8));
 
         Assert.Equal(UnixEntryKind.Other, read.Kind);
         Assert.Empty(read.Bytes);
@@ -238,11 +358,13 @@ public sealed class UnixFileTests : IDisposable
     [Fact]
     public void ASocketAndAFolderAreNotReadEither()
     {
-        LeaveBoundSocket(At("bound.sock"));
-        Directory.CreateDirectory(At("folder"));
+        LeaveBoundSocket(In("bound.sock"));
+        Directory.CreateDirectory(In("below"));
 
-        Assert.Equal(UnixEntryKind.Other, UnixFile.ReadRegularFile(At("bound.sock"), 8).Kind);
-        Assert.Equal(UnixEntryKind.Directory, UnixFile.ReadRegularFile(At("folder"), 8).Kind);
+        using UnixFile.HeldFolder held = Held();
+
+        Assert.Equal(UnixEntryKind.Other, held.ReadRegularFile("bound.sock", 8).Kind);
+        Assert.Equal(UnixEntryKind.Directory, held.ReadRegularFile("below", 8).Kind);
     }
 
     [Fact]

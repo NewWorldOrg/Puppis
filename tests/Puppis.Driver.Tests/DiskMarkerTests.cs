@@ -259,6 +259,75 @@ public sealed partial class DiskMarkerTests
         Assert.Equal(named ? DiskMark.Named(new string('a', characters)) : DiskMark.Taken, DiskMarker.Read(disk));
     }
 
+    [Fact]
+    public void AFolderThatIsALinkOutOfTheDiskIsTakenEvenWhenAMarkLiesBehindIt()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Directory.CreateDirectory(Path.Combine(bench.Root, "elsewhere")).FullName;
+
+        File.WriteAllText(Path.Combine(elsewhere, ".carina-disk"), "alpha-0a1b2c3d\n");
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), elsewhere);
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Fact]
+    public void AFolderThatIsALinkToAnEmptyFolderIsTaken()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Directory.CreateDirectory(Path.Combine(bench.Root, "elsewhere")).FullName;
+
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), elsewhere);
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Fact]
+    public void AFolderThatIsALinkToNothingIsTaken()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), Path.Combine(bench.Root, "nothing-here"));
+
+        Assert.Equal(DiskMark.Taken, DiskMarker.Read(disk));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheMarkIsNotWrittenThroughAFolderThatIsALink(bool toSomething)
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+        string elsewhere = Path.Combine(bench.Root, "elsewhere");
+        string below = Directory.CreateDirectory(Path.Combine(bench.Root, "below")).FullName;
+
+        Directory.CreateSymbolicLink(Path.Combine(disk, "carina"), toSomething ? below : elsewhere);
+
+        Assert.ThrowsAny<IOException>(() => DiskMarker.Write(disk, "alpha-0a1b2c3d"));
+
+        Assert.Empty(Directory.GetFileSystemEntries(below));
+        Assert.False(Path.Exists(elsewhere));
+        Assert.Equal(["carina"], Directory.GetFileSystemEntries(disk).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void TheMarkIsNotWrittenWhereAFileStandsInPlaceOfTheFolder()
+    {
+        using var bench = new DiskBench();
+        string disk = bench.Disk("alpha");
+
+        File.WriteAllBytes(Path.Combine(disk, "carina"), [0x47]);
+
+        Assert.ThrowsAny<IOException>(() => DiskMarker.Write(disk, "alpha-0a1b2c3d"));
+
+        Assert.Equal([0x47], File.ReadAllBytes(Path.Combine(disk, "carina")));
+    }
+
     [GeneratedRegex("^-[0-9a-f]{8}$")]
     private static partial Regex Tail();
 }

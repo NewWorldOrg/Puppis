@@ -120,7 +120,7 @@ public sealed class FileSystemRuleTests
             ["/Puppis.Driver/Disks/DiskMarker.cs Directory.CreateDirectory"],
             Inventory.Where(entry => entry.StartsWith("/Puppis.Driver/Disks/", StringComparison.Ordinal)).ToArray());
         Assert.Contains("Directory.CreateDirectory(directory);", source, StringComparison.Ordinal);
-        Assert.Contains("AtomicFile.CreateNew(Path.Combine(directory, FileName), name + \"\\n\");", source, StringComparison.Ordinal);
+        Assert.Contains("AtomicFile.CreateNew(Path.Combine(folder.Path, FileName), name + \"\\n\");", source, StringComparison.Ordinal);
         Assert.Equal(2, source.Split("AtomicFile.").Length);
     }
 
@@ -145,7 +145,7 @@ public sealed class FileSystemRuleTests
             .TakeWhile(line => line is not "}")
             .ToArray();
 
-        Assert.Equal(["UnixFile.FlushDirectory(directory);", "UnixFile.FlushDirectory(mountPoint);"], written);
+        Assert.Equal(["UnixFile.FlushDirectory(folder.Path);", "UnixFile.FlushDirectory(mountPoint);"], written);
         Assert.Contains("File.Move(staged, Path.GetFullPath(path));", Body(atomic, "CreateNew"), StringComparison.Ordinal);
         Assert.DoesNotContain("overwrite", Body(atomic, "CreateNew"), StringComparison.Ordinal);
     }

@@ -57,14 +57,14 @@ public static class DiskMarker
 
     public static DiskMark Read(string mountPoint)
     {
-        string directory = DirectoryOn(mountPoint);
+        using UnixFile.HeldFolder folder = UnixFile.HoldOwnFolder(mountPoint, FolderName);
 
-        if (!Directory.Exists(directory))
+        if (folder.Kind is not UnixEntryKind.Directory)
         {
-            return File.Exists(directory) ? DiskMark.Taken : DiskMark.None;
+            return folder.Kind is UnixEntryKind.Missing ? DiskMark.None : DiskMark.Taken;
         }
 
-        UnixReading mark = UnixFile.ReadRegularFile(Path.Combine(directory, FileName), LongestMark + 1);
+        UnixReading mark = folder.ReadRegularFile(FileName, LongestMark + 1);
 
         if (mark.Kind is not UnixEntryKind.Missing)
         {
@@ -72,7 +72,7 @@ public static class DiskMarker
         }
 
         return Directory
-            .EnumerateFileSystemEntries(directory)
+            .EnumerateFileSystemEntries(folder.Path)
             .All(entry => Path.GetFileName(entry).StartsWith(HalfWrittenPrefix, StringComparison.Ordinal))
             ? DiskMark.None
             : DiskMark.Taken;
@@ -83,8 +83,18 @@ public static class DiskMarker
         string directory = DirectoryOn(mountPoint);
 
         Directory.CreateDirectory(directory);
-        AtomicFile.CreateNew(Path.Combine(directory, FileName), name + "\n");
-        UnixFile.FlushDirectory(directory);
+
+        using UnixFile.HeldFolder folder = UnixFile.HoldOwnFolder(mountPoint, FolderName);
+
+        if (folder.Kind is not UnixEntryKind.Directory)
+        {
+            throw new IOException(
+                $"What stands at '{directory}' is not a folder of the disk mounted on '{mountPoint}' itself, so no mark is written through it."
+            );
+        }
+
+        AtomicFile.CreateNew(Path.Combine(folder.Path, FileName), name + "\n");
+        UnixFile.FlushDirectory(folder.Path);
         UnixFile.FlushDirectory(mountPoint);
     }
 
